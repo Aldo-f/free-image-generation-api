@@ -1,32 +1,34 @@
-# ✨ Free AI Image Generation API (100,000 Calls/Day) ⚡
+# ✨ Free AI Image Generation API ⚡
 
 <div align="center">
 
 ![GitHub stars](https://img.shields.io/github/stars/saurav-z/free-image-generation-api?style=social)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Cloudflare](https://img.shields.io/badge/Cloudflare-Workers-orange.svg)
-![AI](https://img.shields.io/badge/AI-Stable%20Diffusion-purple.svg)
+![AI](https://img.shields.io/badge/AI-Flux%20Schnell-purple.svg)
 
 **🚀 Deploy your own free AI image generation API in minutes!**
 
 </div>
 
-This project lets you deploy your own **free AI image generation API** using Cloudflare Workers, with up to **100,000 API calls per day**. Generate stunning images from text prompts using powerful models like Stable Diffusion XL! 🎨
+This project lets you deploy your own **free AI image generation API** using Cloudflare Workers AI. Generate images from text prompts with the default model `@cf/black-forest-labs/flux-1-schnell`. 🎨
+
+> ⚠️ The previous default `@cf/stabilityai/stable-diffusion-xl-base-1.0` was deprecated by Cloudflare (2026-11-20) and now returns error 5028 — use the FLUX model above, or another currently available text-to-image model from the Workers AI catalog.
 
 ## ✨ Features
-- 🆓 **100,000 free API calls per day** (Cloudflare Workers AI free tier)
-- ⚡ **Lightning-fast** image generation from text prompts
-- 🛠️ **Easy to deploy** - no coding experience required
-- 🔒 **Secure** with API key authentication
-- 🎯 **Multiple AI models** available
+- 🆓 Runs within the Cloudflare Workers AI free-tier quota (neuron-based — see [pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/))
+- ⚡ Fast image generation from text prompts
+- 🛠️ Easy to deploy - no coding experience required
+- 🔒 Secure with API key authentication
+- 🔌 **OpenAI-compatible** `/v1/models` and `/v1/images/generations` endpoints, plus the original raw endpoint
 
 ---
 
 ## 🚀 How It Works
 - 📤 You deploy a Cloudflare Worker using the provided `worker.js` file
-- 🌐 The Worker exposes a simple API endpoint for image generation
-- 🔐 You authenticate using your own API key
-- 🤖 The Worker uses Cloudflare's free AI models to generate images
+- 🌐 The Worker exposes an OpenAI-compatible API (`/v1/...`) and a legacy raw endpoint (`POST /`)
+- 🔐 You authenticate using your own API key (`Authorization: Bearer <API_KEY>` or `x-api-key: <API_KEY>`)
+- 🤖 The Worker calls Cloudflare Workers AI model `@cf/black-forest-labs/flux-1-schnell` (FLUX returns `{image: "<base64 JPEG>"}`; the worker decodes that for you)
 
 ---
 
@@ -46,11 +48,12 @@ This project lets you deploy your own **free AI image generation API** using Clo
 - In the worker editor, replace the default Hello World code with the `worker.js` code from this repo 📄
 - Click **"Save and Deploy"** ✅
 
-### 4. 🔑 Set Up Environment Variables
+### 4. 🔑 Set Up the API Key Secret
 - In your worker dashboard, go to **"Settings"** > **"Variables"** ⚙️
-- Under **"Environment Variables"**, click **"Add variable"** ➕
+- Under **"Variables"**, click **"Add variable"** ➕
 - Name: `API_KEY` 🏷️
-- Value: `your-secret-api-key` (replace with a strong secret key) 🔒
+- Type: **Secret** 🔒
+- Value: a strong secret key of your choice (this is what clients send as the Bearer token)
 - Click **"Save and Deploy"** 💾
 
 ### 5. 🤖 Enable Workers AI
@@ -59,11 +62,10 @@ This project lets you deploy your own **free AI image generation API** using Clo
 
 ### 6. 🔗 Add AI Binding to Your Worker
 - Go back to your worker's dashboard
-- Click on **"Settings"** > **"Variables"** ⚙️
-- Scroll down to **"Service bindings"** section
+- Click on **"Settings"** > **"Bindings"** ⚙️
 - Click **"Add binding"** ➕
 - Variable name: `AI` 🏷️
-- Service: Select **"Workers AI"** from dropdown 🤖
+- Type: **Workers AI** 🤖
 - Click **"Save and Deploy"** ✅
 
 > ⚠️ **Important:** Without this AI binding, your worker won't be able to access Cloudflare's AI models!
@@ -74,9 +76,37 @@ This project lets you deploy your own **free AI image generation API** using Clo
 
 ---
 
-## 🎯 Usage
+## 🎯 API Endpoints
 
-### 🖥️ cURL Example
+Base URL (for OpenAI-compatible clients): `https://<your-worker-name>.<your-subdomain>.workers.dev/v1`
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/v1/models` | List available models |
+| `GET` | `/v1/models/{id}` | Get one model (`@cf/black-forest-labs/flux-1-schnell` or alias `flux-1-schnell`) |
+| `POST` | `/v1/images/generations` | Generate images. Body: `{prompt, model?, n?, response_format?}` → `{created, data:[{b64_json}]}` (or `{url}` data-URI when `response_format:"url"`) |
+| `POST` | `/` | Legacy: `{prompt}` → raw `image/jpeg` bytes |
+
+All routes require `Authorization: Bearer <API_KEY>` (or `x-api-key`). Trailing slashes and root aliases `/models` / `/images/generations` are tolerated, and CORS is enabled (`Access-Control-Allow-Origin: *`) — keep the key server-side in real apps.
+
+---
+
+## 💻 Usage
+
+### OpenAI-compatible (recommended)
+```bash
+# List models
+curl https://<your-worker-name>.<your-subdomain>.workers.dev/v1/models \
+  -H "Authorization: Bearer your-secret-api-key"
+
+# Generate an image (returns base64 in JSON)
+curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/images/generations \
+  -H "Authorization: Bearer your-secret-api-key" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"@cf/black-forest-labs/flux-1-schnell","prompt":"A cute robot cooking breakfast","n":1,"response_format":"b64_json"}'
+```
+
+### Legacy raw endpoint
 ```bash
 curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev \
   -H "Authorization: Bearer your-secret-api-key" \
@@ -85,29 +115,28 @@ curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev \
   --output image.jpg
 ```
 
-### 🌐 JavaScript Example
+### 🌐 JavaScript Example (OpenAI-compatible)
 ```js
-const res = await fetch("https://<your-worker-name>.<your-subdomain>.workers.dev", {
+const res = await fetch("https://<your-worker-name>.<your-subdomain>.workers.dev/v1/images/generations", {
   method: "POST",
   headers: {
     "Authorization": "Bearer your-secret-api-key",
     "Content-Type": "application/json",
   },
-  body: JSON.stringify({ prompt: "A futuristic city in the clouds" }),
+  body: JSON.stringify({ model: "@cf/black-forest-labs/flux-1-schnell", prompt: "A futuristic city in the clouds" }),
 });
-const blob = await res.blob();
+const data = await res.json();
 const img = document.createElement("img");
-img.src = URL.createObjectURL(blob);
-img.style.height = "500px";
+img.src = "data:image/jpeg;base64," + data.data[0].b64_json;
 document.body.appendChild(img);
 ```
 
 ---
 
 ## 📝 Notes
-- 🆓 **Free Tier:** Cloudflare Workers AI free tier allows 100,000 AI requests per day. See [Cloudflare pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/) for details.
-- 🎨 **Models:** You can change the model in `worker.js` to use other available models (see comments in the file).
-- 🔒 **Security:** Keep your API key secret. Rotate it if needed.
+- 🆓 **Free Tier:** Workers AI free-tier quota is neuron-based and depends on the model — see [Cloudflare pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/).
+- 🎨 **Models:** Change the `MODEL` constant at the top of `worker.js` to use another text-to-image model from the Workers AI catalog. Both base64-returning models (FLUX) and stream-returning models are handled.
+- 🔒 **Security:** Keep your API key secret and call the API server-side; rotate it if needed. This repo contains no keys — the deployed worker's `API_KEY` lives only as a Cloudflare secret (and locally in your own private `.env`, never committed).
 
 ---
 

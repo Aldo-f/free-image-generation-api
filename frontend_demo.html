@@ -118,6 +118,8 @@ opacity:.7;
 
 <script>
 
+// Legacy root endpoint: POST {prompt} -> JPEG blob.
+// OpenAI-compatible base URL is API_URL + "/v1" (GET /v1/models, POST /v1/images/generations).
 const API_URL="YOUR_WORKER_URL";
 
 async function generate(){
