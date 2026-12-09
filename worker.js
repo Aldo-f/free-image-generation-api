@@ -243,17 +243,13 @@ export default {
                 if (inputs.length === 0 || inputs.some((t) => typeof t !== "string" || !t)) {
                     return jsonError("input is required (string or array of strings)", 400);
                 }
+                if (body.encoding_format && body.encoding_format !== "float") {
+                    return jsonError(`Unsupported encoding_format: ${body.encoding_format}`, 400);
+                }
                 const result = await env.AI.run(meta.id, { text: inputs });
-                const wantB64 = body.encoding_format === "base64";
                 return json({
                     object: "list",
-                    data: result.data.map((embedding, index) => ({
-                        object: "embedding",
-                        embedding: wantB64
-                            ? toBase64(new Uint8Array(new Float32Array(embedding?.embedding ?? embedding).buffer))
-                            : embedding,
-                        index,
-                    })),
+                    data: result.data.map((embedding, index) => ({ object: "embedding", embedding, index })),
                     model: meta.id,
                     usage: { prompt_tokens: 0, total_tokens: 0 },
                 });
@@ -281,13 +277,17 @@ export default {
                 const form = await request.formData().catch(() => null);
                 const file = form?.get("file");
                 if (!file) return jsonError("file upload is required (multipart/form-data)", 400);
+                const fmt = form.get("response_format");
+                if (fmt === "srt" || fmt === "vtt") return jsonError(`Unsupported response_format: ${fmt}`, 400);
                 const audio = await file.arrayBuffer();
                 // Workers AI Whisper expects a byte array, not an ArrayBuffer (schema error 5006 otherwise)
                 const whisperInput = { audio: Array.from(new Uint8Array(audio)) };
                 const language = form.get("language");
                 if (language) whisperInput.language = String(language);
                 const result = await env.AI.run(WHISPER_MODEL, whisperInput);
-                return json({ text: result?.text ?? result?.transcription ?? "" });
+                const text = result?.text ?? result?.transcription ?? "";
+                if (fmt === "text") return new Response(text, { headers: { "Content-Type": "text/plain", ...CORS } });
+                return json({ text });
             }
 
             if (request.method === "POST" && url.pathname === "/v1/audio/speech") {

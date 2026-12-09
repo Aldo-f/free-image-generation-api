@@ -438,7 +438,7 @@ test("POST /v1/chat/completions accepts max_completion_tokens", async () => {
     assert.equal(env.calls[0].input.max_tokens, 16);
 });
 
-test("POST /v1/embeddings accepts encoding_format", async () => {
+test("POST /v1/embeddings accepts encoding_format float, rejects base64", async () => {
     const env = makeEnv(async () => ({ shape: [1, 2], data: [[0.1, 0.2]] }));
     const res = await call(env, "/v1/embeddings", {
         method: "POST",
@@ -446,6 +446,11 @@ test("POST /v1/embeddings accepts encoding_format", async () => {
     });
     assert.equal(res.status, 200);
     assert.equal((await res.json()).object, "list");
+    const bad = await call(env, "/v1/embeddings", {
+        method: "POST",
+        body: { input: "hello", encoding_format: "base64" },
+    });
+    assert.equal(bad.status, 400);
 });
 
 test("POST /v1/audio/transcriptions forwards language to Whisper", async () => {
@@ -458,4 +463,21 @@ test("POST /v1/audio/transcriptions forwards language to Whisper", async () => {
     }), env);
     assert.equal(res.status, 200);
     assert.equal(env.calls[0].input.language, "nl");
+});
+
+test("POST /v1/audio/transcriptions supports response_format text, rejects srt", async () => {
+    const env = makeEnv(async () => ({ text: "hello world" }));
+    const mk = (fmt) => {
+        const fd = new FormData();
+        fd.append("file", new Blob([new Uint8Array([1])], { type: "audio/wav" }), "a.wav");
+        if (fmt) fd.append("response_format", fmt);
+        return worker.fetch(new Request("https://worker.test/v1/audio/transcriptions", {
+            method: "POST", headers: { Authorization: `Bearer ${KEY}` }, body: fd,
+        }), env);
+    };
+    const txt = await mk("text");
+    assert.equal(txt.status, 200);
+    assert.match(txt.headers.get("Content-Type"), /text\/plain/);
+    assert.equal(await txt.text(), "hello world");
+    assert.equal((await mk("srt")).status, 400);
 });
