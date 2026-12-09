@@ -6,6 +6,8 @@
 //   GET  /v1/models/{id}            single model (id or alias)
 //   POST /v1/images/generations     OpenAI-compatible: {prompt, model?, n?, response_format?}
 //                                   -> {created, data:[{b64_json}]} (or {url: data-uri} if response_format="url")
+//   POST /v1/images/edits           image-to-image (FLUX.2): JSON {prompt, image:<base64|data-uri>, model?}
+//                                   or multipart form-data {prompt, image:<file>, model?} -> {created, data:[{b64_json}]}
 //   POST /v1/chat/completions       {model?, messages, stream?, temperature?, max_tokens?, ...}
 //                                   -> chat.completion / SSE chunks (text + vision via image_url parts)
 //   POST /v1/completions            legacy {prompt, model?} -> {choices:[{text}]}
@@ -16,6 +18,9 @@
 // Auth: Authorization: Bearer <API_KEY>  (or x-api-key: <API_KEY>)
 
 const IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
+const IMAGE_EDIT_MODEL = "@cf/black-forest-labs/flux-2-klein-4b"; // image-to-image / editing (multipart via binding)
+const IMAGE_EDIT_9B_MODEL = "@cf/black-forest-labs/flux-2-klein-9b";
+const FLUX2_DEV_MODEL = "@cf/black-forest-labs/flux-2-dev";
 const CHAT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const VISION_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct";
 const LLAMA32_VISION_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct"; // license-gated until 'agree' is submitted once
@@ -28,6 +33,12 @@ const TTS_ES_MODEL = "@cf/deepgram/aura-2-es";
 const MODELS = {
     [IMAGE_MODEL]: { id: IMAGE_MODEL, type: "image" },
     "flux-1-schnell": { id: IMAGE_MODEL, type: "image" },
+    [IMAGE_EDIT_MODEL]: { id: IMAGE_EDIT_MODEL, type: "image-edit" },
+    "flux-2-klein": { id: IMAGE_EDIT_MODEL, type: "image-edit" },
+    [IMAGE_EDIT_9B_MODEL]: { id: IMAGE_EDIT_9B_MODEL, type: "image-edit" },
+    "flux-2-klein-9b": { id: IMAGE_EDIT_9B_MODEL, type: "image-edit" },
+    [FLUX2_DEV_MODEL]: { id: FLUX2_DEV_MODEL, type: "image-edit" },
+    "flux-2-dev": { id: FLUX2_DEV_MODEL, type: "image-edit" },
     [CHAT_MODEL]: { id: CHAT_MODEL, type: "chat" },
     "llama-3.3-70b": { id: CHAT_MODEL, type: "chat" },
     [VISION_MODEL]: { id: VISION_MODEL, type: "vision" },
@@ -75,6 +86,7 @@ export default {
         if (path === "/models") path = "/v1/models";
         if (path.startsWith("/models/")) path = "/v1/models/" + path.slice("/models/".length);
         if (path === "/images/generations") path = "/v1/images/generations";
+        if (path === "/images/edits") path = "/v1/images/edits";
         if (path === "/chat/completions") path = "/v1/chat/completions";
         if (path === "/embeddings") path = "/v1/embeddings";
         if (path === "/completions") path = "/v1/completions";
@@ -131,6 +143,51 @@ export default {
                     }
                 }
                 return json({ created: Math.floor(Date.now() / 1000), data });
+            }
+
+            if (request.method === "POST" && url.pathname === "/v1/images/edits") {
+                let prompt, modelId, responseFormat;
+                let imageBytes = null;
+                const ctype = request.headers.get("content-type") || "";
+                if (ctype.includes("multipart/form-data")) {
+                    const form = await request.formData().catch(() => null);
+                    if (!form) return jsonError("Invalid multipart form-data", 400);
+                    prompt = form.get("prompt");
+                    modelId = form.get("model");
+                    responseFormat = form.get("response_format");
+                    const file = form.get("image");
+                    if (file && typeof file.arrayBuffer === "function") {
+                        imageBytes = new Uint8Array(await file.arrayBuffer());
+                    }
+                } else {
+                    const body = await request.json().catch(() => ({}));
+                    prompt = body.prompt;
+                    modelId = body.model;
+                    responseFormat = body.response_format;
+                    if (typeof body.image === "string" && body.image) {
+                        const b64 = body.image.replace(/^data:[^;,]+;base64,/, "").replace(/\s/g, "");
+                        try {
+                            imageBytes = Uint8Array.from(atob(b64), (c) => c.codePointAt(0));
+                        } catch {
+                            return jsonError("image is not valid base64", 400);
+                        }
+                    }
+                }
+                if (typeof prompt !== "string" || !prompt.trim()) {
+                    return jsonError("Prompt is required", 400);
+                }
+                if (!imageBytes || imageBytes.length === 0) {
+                    return jsonError("Image is required (JSON {image: <base64>} or multipart file field 'image')", 400);
+                }
+                const meta = resolveModel(modelId, MODELS[IMAGE_EDIT_MODEL]);
+                if (!meta || meta.type !== "image-edit") {
+                    return jsonError(`Model not found: ${modelId}`, 400);
+                }
+                const img = await editImage(env, meta.id, prompt, imageBytes);
+                const item = responseFormat === "url"
+                    ? { url: `data:image/jpeg;base64,${img.base64}` }
+                    : { b64_json: img.base64 };
+                return json({ created: Math.floor(Date.now() / 1000), data: [item] });
             }
 
             if (request.method === "POST" && url.pathname === "/v1/chat/completions") {
@@ -226,6 +283,7 @@ export default {
                     endpoints: {
                         models: "/v1/models",
                         images_generations: "/v1/images/generations",
+                        images_edits: "/v1/images/edits",
                         chat_completions: "/v1/chat/completions",
                         completions: "/v1/completions",
                         embeddings: "/v1/embeddings",
@@ -242,9 +300,7 @@ export default {
     },
 };
 
-async function generateImage(env, prompt) {
-    const result = await env.AI.run(IMAGE_MODEL, { prompt });
-
+async function imageResultToBytes(result) {
     // Flux models return { image: "<base64 JPEG>" }
     if (result && typeof result.image === "string") {
         const base64 = result.image.replace(/\s/g, "");
@@ -259,6 +315,29 @@ async function generateImage(env, prompt) {
         : await new Response(result).arrayBuffer();
     const bytes = new Uint8Array(buf);
     return { bytes, base64: toBase64(bytes) };
+}
+
+async function generateImage(env, prompt) {
+    return imageResultToBytes(await env.AI.run(IMAGE_MODEL, { prompt }));
+}
+
+// FLUX.2 image-to-image: editing models take multipart input (REST schema
+// requires a 'multipart' property). Try the binding shapes in order.
+async function editImage(env, modelId, prompt, bytes) {
+    const blob = new Blob([bytes], { type: "image/jpeg" });
+    const fd = new FormData();
+    fd.append("prompt", prompt);
+    fd.append("image", blob, "image.jpg");
+    const attempts = [fd, { multipart: fd }, { prompt, image: Array.from(bytes) }];
+    let lastErr;
+    for (const input of attempts) {
+        try {
+            return await imageResultToBytes(await env.AI.run(modelId, input));
+        } catch (err) {
+            lastErr = err;
+        }
+    }
+    throw lastErr;
 }
 
 function normalizeUsage(u) {

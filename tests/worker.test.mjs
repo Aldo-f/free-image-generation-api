@@ -69,6 +69,42 @@ test("root aliases normalize to /v1 paths", async () => {
     assert.equal(res.status, 200);
 });
 
+test("POST /v1/images/edits sends multipart to FLUX.2 klein by default", async () => {
+    const env = makeEnv(async () => ({ image: "Zm9v" }));
+    const res = await call(env, "/v1/images/edits", {
+        method: "POST",
+        body: { prompt: "cartoonify", image: "aGVsbG8=" },
+    });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).data[0].b64_json, "Zm9v");
+    assert.equal(env.calls[0].model, "@cf/black-forest-labs/flux-2-klein-4b");
+    assert.ok(env.calls[0].input instanceof FormData);
+    assert.equal(env.calls[0].input.get("prompt"), "cartoonify");
+    assert.ok(env.calls[0].input.get("image"));
+});
+
+test("POST /v1/images/edits accepts multipart image upload", async () => {
+    const env = makeEnv(async () => ({ image: "Zm9v" }));
+    const form = new FormData();
+    form.append("prompt", "cartoonify");
+    form.append("image", new Blob([new Uint8Array([1, 2, 3])], { type: "image/jpeg" }), "a.jpg");
+    const res = await worker.fetch(new Request("https://worker.test/v1/images/edits", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${KEY}` },
+        body: form,
+    }), env);
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).data[0].b64_json, "Zm9v");
+});
+
+test("POST /v1/images/edits requires an image", async () => {
+    const res = await call(makeEnv(), "/v1/images/edits", {
+        method: "POST",
+        body: { prompt: "x" },
+    });
+    assert.equal(res.status, 400);
+});
+
 test("GET /v1/models includes chat, vision and embedding models", async () => {
     const res = await call(makeEnv(), "/v1/models");
     const j = await res.json();
