@@ -372,3 +372,15 @@ test("POST /v1/images/edits rejects mask", async () => {
     });
     assert.equal(res.status, 400);
 });
+
+test("POST /v1/images/variations works without prompt (default prompt)", async () => {
+    const env = makeEnv(async () => ({ image: "Zm9v" }));
+    const res = await call(env, "/v1/images/variations", {
+        method: "POST",
+        body: { image: "aGVsbG8=" },
+    });
+    assert.equal(res.status, 200);
+    const text = await formText(env.calls[0]);
+    assert.match(text, /variation/i);
+    assert.equal(env.calls[0].model, "@cf/black-forest-labs/flux-2-klein-4b");
+});

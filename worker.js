@@ -6,8 +6,10 @@
 //   GET  /v1/models/{id}            single model (id or alias)
 //   POST /v1/images/generations     OpenAI-compatible: {prompt, model?, n?, response_format?}
 //                                   -> {created, data:[{b64_json}]} (or {url: data-uri} if response_format="url")
-//   POST /v1/images/edits           image-to-image (FLUX.2): JSON {prompt, image:<base64|data-uri>, model?}
-//                                   or multipart form-data {prompt, image:<file>, model?} -> {created, data:[{b64_json}]}
+//   POST /v1/images/edits           image-to-image (FLUX.2, up to 4 reference images):
+//                                   JSON {prompt, image:<base64|data-uri>, images?:[<base64|data-uri>...], model?, n?, size?, seed?}
+//                                   or multipart form-data {prompt, image:<file> (repeatable), input_image_0..3, model?} -> {created, data:[{b64_json}]}
+//   POST /v1/images/variations      alias of edits with a default prompt when none is given
 //   POST /v1/chat/completions       {model?, messages, stream?, temperature?, max_tokens?, ...}
 //                                   -> chat.completion / SSE chunks (text + vision via image_url parts)
 //   POST /v1/completions            legacy {prompt, model?} -> {choices:[{text}]}
@@ -87,6 +89,7 @@ export default {
         if (path.startsWith("/models/")) path = "/v1/models/" + path.slice("/models/".length);
         if (path === "/images/generations") path = "/v1/images/generations";
         if (path === "/images/edits") path = "/v1/images/edits";
+        if (path === "/images/variations") path = "/v1/images/variations";
         if (path === "/chat/completions") path = "/v1/chat/completions";
         if (path === "/embeddings") path = "/v1/embeddings";
         if (path === "/completions") path = "/v1/completions";
@@ -145,7 +148,7 @@ export default {
                 return json({ created: Math.floor(Date.now() / 1000), data });
             }
 
-            if (request.method === "POST" && url.pathname === "/v1/images/edits") {
+            if (request.method === "POST" && (url.pathname === "/v1/images/edits" || url.pathname === "/v1/images/variations")) {
                 let prompt, modelId, responseFormat, size, seed, steps, guidance, nRaw;
                 let images = []; // [{bytes, type}] — 1..4 reference images
                 const ctype = request.headers.get("content-type") || "";
@@ -183,6 +186,9 @@ export default {
                             return jsonError("image is not valid base64", 400);
                         }
                     }
+                }
+                if (url.pathname === "/v1/images/variations" && (typeof prompt !== "string" || !prompt.trim())) {
+                    prompt = "Create a variation of this image: keep the same subject and composition, change the background and minor details";
                 }
                 if (typeof prompt !== "string" || !prompt.trim()) {
                     return jsonError("Prompt is required", 400);
@@ -303,6 +309,7 @@ export default {
                         models: "/v1/models",
                         images_generations: "/v1/images/generations",
                         images_edits: "/v1/images/edits",
+                        images_variations: "/v1/images/variations",
                         chat_completions: "/v1/chat/completions",
                         completions: "/v1/completions",
                         embeddings: "/v1/embeddings",
