@@ -420,3 +420,42 @@ test("POST /v1/images/generations rejects non-image models", async () => {
     });
     assert.equal(res.status, 400);
 });
+
+test("error bodies include a param field", async () => {
+    const res = await call(makeEnv(), "/v1/images/generations", { method: "POST", body: {} });
+    const body = await res.json();
+    assert.ok("param" in body.error);
+    assert.equal(body.error.type, "invalid_request_error");
+});
+
+test("POST /v1/chat/completions accepts max_completion_tokens", async () => {
+    const env = makeEnv(async () => ({ response: "hi" }));
+    const res = await call(env, "/v1/chat/completions", {
+        method: "POST",
+        body: { messages: [{ role: "user", content: "hi" }], max_completion_tokens: 16 },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(env.calls[0].input.max_tokens, 16);
+});
+
+test("POST /v1/embeddings accepts encoding_format", async () => {
+    const env = makeEnv(async () => ({ shape: [1, 2], data: [[0.1, 0.2]] }));
+    const res = await call(env, "/v1/embeddings", {
+        method: "POST",
+        body: { input: "hello", encoding_format: "float" },
+    });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).object, "list");
+});
+
+test("POST /v1/audio/transcriptions forwards language to Whisper", async () => {
+    const env = makeEnv(async () => ({ text: "hallo" }));
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array([1])], { type: "audio/mpeg" }), "a.mp3");
+    form.append("language", "nl");
+    const res = await worker.fetch(new Request("https://worker.test/v1/audio/transcriptions", {
+        method: "POST", headers: { Authorization: `Bearer ${KEY}` }, body: form,
+    }), env);
+    assert.equal(res.status, 200);
+    assert.equal(env.calls[0].input.language, "nl");
+});

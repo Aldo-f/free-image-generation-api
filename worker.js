@@ -244,9 +244,16 @@ export default {
                     return jsonError("input is required (string or array of strings)", 400);
                 }
                 const result = await env.AI.run(meta.id, { text: inputs });
+                const wantB64 = body.encoding_format === "base64";
                 return json({
                     object: "list",
-                    data: result.data.map((embedding, index) => ({ object: "embedding", embedding, index })),
+                    data: result.data.map((embedding, index) => ({
+                        object: "embedding",
+                        embedding: wantB64
+                            ? toBase64(new Uint8Array(new Float32Array(embedding?.embedding ?? embedding).buffer))
+                            : embedding,
+                        index,
+                    })),
                     model: meta.id,
                     usage: { prompt_tokens: 0, total_tokens: 0 },
                 });
@@ -276,7 +283,10 @@ export default {
                 if (!file) return jsonError("file upload is required (multipart/form-data)", 400);
                 const audio = await file.arrayBuffer();
                 // Workers AI Whisper expects a byte array, not an ArrayBuffer (schema error 5006 otherwise)
-                const result = await env.AI.run(WHISPER_MODEL, { audio: Array.from(new Uint8Array(audio)) });
+                const whisperInput = { audio: Array.from(new Uint8Array(audio)) };
+                const language = form.get("language");
+                if (language) whisperInput.language = String(language);
+                const result = await env.AI.run(WHISPER_MODEL, whisperInput);
                 return json({ text: result?.text ?? result?.transcription ?? "" });
             }
 
@@ -326,7 +336,7 @@ export default {
 
             return jsonError("Not found", 404);
         } catch (err) {
-            return jsonError(`Request failed: ${err.message}`, 500);
+            return jsonError(`Request failed: ${err.message}`, err.status ?? 500, err.type ?? null, err.param ?? null);
         }
     },
 };
@@ -455,6 +465,8 @@ async function runChat(env, meta, messages, body) {
     for (const k of ["temperature", "max_tokens", "top_p", "top_k", "repetition_penalty"]) {
         if (body[k] !== undefined && body[k] !== null) opts[k] = body[k];
     }
+    const limit = body.max_completion_tokens ?? body.max_tokens;
+    if (limit !== undefined && limit !== null) opts.max_tokens = limit;
     if (meta.type === "vision-llava") {
         const { image, prompt } = llavaInput(messages);
         const llavaOpts = { prompt, max_tokens: opts.max_tokens ?? 512 };
@@ -527,6 +539,6 @@ function json(data, status = 200) {
     });
 }
 
-function jsonError(message, status) {
-    return json({ error: { message, type: status >= 500 ? "server_error" : "invalid_request_error", code: status } }, status);
+function jsonError(message, status = 400, type = null, param = null) {
+    return json({ error: { message, type: type || (status >= 500 ? "server_error" : "invalid_request_error"), param, code: null } }, status);
 }
