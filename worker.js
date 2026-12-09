@@ -328,7 +328,14 @@ async function editImage(env, modelId, prompt, bytes) {
     const fd = new FormData();
     fd.append("prompt", prompt);
     fd.append("image", blob, "image.jpg");
-    const attempts = [fd, { multipart: fd }, { prompt, image: Array.from(bytes) }];
+    const attempts = [
+        { multipart: { prompt, image: blob } },
+        { multipart: { prompt, image: bytes.buffer } },
+        { multipart: { prompt, image: Array.from(bytes) } },
+        fd,
+        { multipart: fd },
+        { prompt, image: Array.from(bytes) },
+    ];
     let lastErr;
     for (const input of attempts) {
         try {
