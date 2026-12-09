@@ -17,11 +17,12 @@
 
 const IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
 const CHAT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-const VISION_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct";
-const LLAVA_MODEL = "@cf/llava-hf/llava-1.5-7b-hf";
+const VISION_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct";
+const LLAMA32_VISION_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct"; // license-gated until 'agree' is submitted once
 const EMBED_MODEL = "@cf/baai/bge-base-en-v1.5";
 const WHISPER_MODEL = "@cf/openai/whisper";
-const TTS_MODEL = "@cf/myshell-ai/melotts";
+const TTS_MODEL = "@cf/deepgram/aura-2-en"; // MeloTTS deprecated 2026-11-20 (error 5028)
+const TTS_ES_MODEL = "@cf/deepgram/aura-2-es";
 
 // OpenAI-facing id/alias -> Workers AI model + capability type
 const MODELS = {
@@ -30,13 +31,15 @@ const MODELS = {
     [CHAT_MODEL]: { id: CHAT_MODEL, type: "chat" },
     "llama-3.3-70b": { id: CHAT_MODEL, type: "chat" },
     [VISION_MODEL]: { id: VISION_MODEL, type: "vision" },
-    "llama-3.2-vision": { id: VISION_MODEL, type: "vision" },
-    [LLAVA_MODEL]: { id: LLAVA_MODEL, type: "vision-llava" },
-    "llava-1.5": { id: LLAVA_MODEL, type: "vision-llava" },
+    "llama-4-scout": { id: VISION_MODEL, type: "vision" },
+    [LLAMA32_VISION_MODEL]: { id: LLAMA32_VISION_MODEL, type: "vision" },
+    "llama-3.2-vision": { id: LLAMA32_VISION_MODEL, type: "vision" },
     [EMBED_MODEL]: { id: EMBED_MODEL, type: "embedding" },
     "bge-base-en-v1.5": { id: EMBED_MODEL, type: "embedding" },
     [WHISPER_MODEL]: { id: WHISPER_MODEL, type: "audio-stt" },
     [TTS_MODEL]: { id: TTS_MODEL, type: "audio-tts" },
+    "aura-2-en": { id: TTS_MODEL, type: "audio-tts" },
+    [TTS_ES_MODEL]: { id: TTS_ES_MODEL, type: "audio-tts" },
 };
 
 function resolveModel(id, fallback) {
@@ -194,10 +197,10 @@ export default {
                 if (typeof body.input !== "string" || !body.input.trim()) {
                     return jsonError("input is required", 400);
                 }
-                const stream = await env.AI.run(TTS_MODEL, {
-                    prompt: body.input,
-                    lang: body.language || "en",
-                });
+                const ttsMeta = body.model ? resolveModel(body.model, null) : null;
+                const ttsId = ttsMeta && ttsMeta.type === "audio-tts" ? ttsMeta.id
+                    : (String(body.language || "en").startsWith("es") ? TTS_ES_MODEL : TTS_MODEL);
+                const stream = await env.AI.run(ttsId, { text: body.input });
                 const buf = await new Response(stream).arrayBuffer();
                 const head = new TextDecoder().decode(new Uint8Array(buf.slice(0, 4)));
                 const contentType = head === "RIFF" ? "audio/wav" : "audio/mpeg";

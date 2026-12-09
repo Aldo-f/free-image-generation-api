@@ -167,12 +167,12 @@ test("vision model receives multimodal messages unchanged", async () => {
     assert.equal(env.calls[0].input.messages[0].content[1].image_url.url, PNG_1PX);
 });
 
-test("llava model gets {image:[bytes], prompt} transformed input", async () => {
-    const env = makeEnv(async () => ({ description: "A white square." }));
+test("explicit vision model llama-4-scout keeps messages input", async () => {
+    const env = makeEnv(async () => ({ response: "A white square." }));
     const res = await call(env, "/v1/chat/completions", {
         method: "POST",
         body: {
-            model: "llava-1.5",
+            model: "llama-4-scout",
             messages: [{
                 role: "user",
                 content: [
@@ -185,10 +185,9 @@ test("llava model gets {image:[bytes], prompt} transformed input", async () => {
     assert.equal(res.status, 200);
     assert.equal((await res.json()).choices[0].message.content, "A white square.");
     const input = env.calls[0].input;
-    assert.equal(env.calls[0].model, "@cf/llava-hf/llava-1.5-7b-hf");
-    assert.match(input.prompt, /Describe this\./);
-    assert.ok(Array.isArray(input.image) && input.image.length > 50);
-    assert.equal(input.image[0], 0x89); // PNG magic byte
+    assert.equal(env.calls[0].model, "@cf/meta/llama-4-scout-17b-16e-instruct");
+    assert.equal(input.messages[0].content[0].text, "Describe this.");
+    assert.equal(input.messages[0].content[1].image_url.url, PNG_1PX);
 });
 
 test("POST /v1/embeddings returns vector list for string and array input", async () => {
@@ -275,5 +274,6 @@ test("POST /v1/audio/speech returns audio bytes", async () => {
     assert.equal(res.status, 200);
     assert.match(res.headers.get("Content-Type"), /audio/);
     assert.equal((new Uint8Array(await res.arrayBuffer()))[0], 0x49);
-    assert.equal(env.calls[0].input.prompt, "Hello world");
+    assert.equal(env.calls[0].input.text, "Hello world");
+    assert.equal(env.calls[0].model, "@cf/deepgram/aura-2-en");
 });
