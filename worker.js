@@ -188,7 +188,8 @@ export default {
                 const file = form?.get("file");
                 if (!file) return jsonError("file upload is required (multipart/form-data)", 400);
                 const audio = await file.arrayBuffer();
-                const result = await env.AI.run(WHISPER_MODEL, { audio });
+                // Workers AI Whisper expects a byte array, not an ArrayBuffer (schema error 5006 otherwise)
+                const result = await env.AI.run(WHISPER_MODEL, { audio: Array.from(new Uint8Array(audio)) });
                 return json({ text: result?.text ?? result?.transcription ?? "" });
             }
 

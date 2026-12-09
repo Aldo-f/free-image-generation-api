@@ -261,7 +261,8 @@ test("POST /v1/audio/transcriptions returns {text}", async () => {
     }), env);
     assert.equal(res.status, 200);
     assert.equal((await res.json()).text, "hello world");
-    assert.ok(env.calls[0].input.audio instanceof ArrayBuffer);
+    assert.ok(Array.isArray(env.calls[0].input.audio));
+    assert.deepEqual(env.calls[0].input.audio, [1, 2, 3]);
 });
 
 test("POST /v1/audio/speech returns audio bytes", async () => {
