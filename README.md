@@ -85,6 +85,7 @@ Base URL (for OpenAI-compatible clients): `https://<your-worker-name>.<your-subd
 | `GET` | `/v1/models` | List available models |
 | `GET` | `/v1/models/{id}` | Get one model by id or alias (e.g. `@cf/black-forest-labs/flux-1-schnell`, `flux-1-schnell`, `llama-3.3-70b`, `llama-4-scout`, `llama-3.2-vision`, `bge-base-en-v1.5`) |
 | `POST` | `/v1/images/generations` | Generate images. Body: `{prompt, model?, n?, response_format?}` → `{created, data:[{b64_json}]}` (or `{url}` data-URI when `response_format:"url"`) |
+| `POST` | `/v1/images/edits` | Image-to-image / editing (FLUX.2, default `@cf/black-forest-labs/flux-2-klein-4b`). JSON body `{prompt, image: <base64 or data URI>, model?}` or multipart form-data `{prompt, image: <file>, model?}` → `{created, data:[{b64_json}]}`. The source image is passed to the model as a reference, so likeness/composition carry over |
 | `POST` | `/v1/chat/completions` | Chat (text + vision). Body: `{model?, messages, temperature?, max_tokens?, stream?}` → OpenAI `chat.completion` (or SSE `chat.completion.chunk`s ending in `data: [DONE]` when `stream:true`). Vision: use `image_url` message parts — the default vision model is `llama-4-scout` (`@cf/meta/llama-4-scout-17b-16e-instruct`). `llama-3.2-vision` is also listed but Cloudflare requires a one-time license "agree" before it runs |
 | `POST` | `/v1/completions` | Legacy text completion. Body: `{prompt, model?}` → `{choices:[{text}]}` |
 | `POST` | `/v1/embeddings` | Body: `{input: string\|string[], model?}` → `{data:[{embedding, index}]}` |
@@ -109,6 +110,13 @@ curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/images/g
   -H "Authorization: Bearer your-secret-api-key" \
   -H "Content-Type: application/json" \
   -d '{"model":"@cf/black-forest-labs/flux-1-schnell","prompt":"A cute robot cooking breakfast","n":1,"response_format":"b64_json"}'
+
+# Edit an existing image (image-to-image, FLUX.2) — multipart upload
+curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/images/edits \
+  -H "Authorization: Bearer your-s...-key" \
+  -F prompt="Turn this photo into a flat vector cartoon avatar portrait, same person, solid teal background" \
+  -F image=@photo.jpg
+# …or JSON with a base64/data-URI image: {"prompt":"...","image":"data:image/jpeg;base64,..."}
 # Chat completion (text)
 curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/chat/completions \
   -H "Authorization: Bearer your-s...-key" \
