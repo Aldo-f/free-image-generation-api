@@ -20,7 +20,7 @@ This project lets you deploy your own **free AI image generation API** using Clo
 - ⚡ Fast image generation from text prompts
 - 🛠️ Easy to deploy - no coding experience required
 - 🔒 Secure with API key authentication
-- 🔌 **OpenAI-compatible** `/v1/models`, `/v1/images/generations`, `/v1/chat/completions` (text + vision, SSE streaming), `/v1/completions`, `/v1/embeddings`, `/v1/audio/transcriptions` and `/v1/audio/speech` endpoints, plus the original raw endpoint
+- 🔌 **OpenAI-compatible** `/v1/models`, `/v1/images/generations`, `/v1/images/edits` (**up to 4 reference images**), `/v1/images/variations`, `/v1/chat/completions` (text + vision, SSE streaming), `/v1/completions`, `/v1/embeddings`, `/v1/audio/transcriptions` and `/v1/audio/speech` endpoints, plus the original raw endpoint
 
 ---
 
@@ -84,12 +84,13 @@ Base URL (for OpenAI-compatible clients): `https://<your-worker-name>.<your-subd
 |--------|------|-------------|
 | `GET` | `/v1/models` | List available models |
 | `GET` | `/v1/models/{id}` | Get one model by id or alias (e.g. `@cf/black-forest-labs/flux-1-schnell`, `flux-1-schnell`, `llama-3.3-70b`, `llama-4-scout`, `llama-3.2-vision`, `bge-base-en-v1.5`) |
-| `POST` | `/v1/images/generations` | Generate images. Body: `{prompt, model?, n?, response_format?}` → `{created, data:[{b64_json}]}` (or `{url}` data-URI when `response_format:"url"`) |
-| `POST` | `/v1/images/edits` | Image-to-image / editing (FLUX.2, default `@cf/black-forest-labs/flux-2-klein-4b`). JSON body `{prompt, image: <base64 or data URI>, model?}` or multipart form-data `{prompt, image: <file>, model?}` → `{created, data:[{b64_json}]}`. The source image is passed to the model as a reference, so likeness/composition carry over |
+| `POST` | `/v1/images/generations` | Generate images. Body: `{prompt, model?, n?, size?, seed?, response_format?}` → `{created, data:[{b64_json}]}` (or `{url}` data-URI when `response_format:"url"`). FLUX.2 models (`flux-2-klein-4b`, `flux-2-klein-9b`, `flux-2-dev`) route through the FLUX.2 multipart path even for text-to-image; `size` is `"WxH"` (clamped 512–2048) |
+| `POST` | `/v1/images/edits` | Image-to-image / editing with **up to 4 reference images** (FLUX.2, default `@cf/black-forest-labs/flux-2-klein-4b`). JSON body `{prompt, images: [<base64 or data URI>…], image?, model?, n?, size?, seed?, steps?, guidance?}` or multipart form-data with repeated `image` file fields (or `input_image_0`…`input_image_3`), `prompt`, `model?`, … → `{created, data:[{b64_json}]}`. Reference images are passed to the model in order, so likeness/composition carry over; `n` is clamped to 4. `mask` is **not** supported (returns 400) |
+| `POST` | `/v1/images/variations` | Like edits, but creates a variation of one image. Multipart `image` file required; `prompt` optional (defaults to a "create a variation" prompt if omitted); `n`, `size`, `seed` accepted |
 | `POST` | `/v1/chat/completions` | Chat (text + vision). Body: `{model?, messages, temperature?, max_tokens?, stream?}` → OpenAI `chat.completion` (or SSE `chat.completion.chunk`s ending in `data: [DONE]` when `stream:true`). Vision: use `image_url` message parts — the default vision model is `llama-4-scout` (`@cf/meta/llama-4-scout-17b-16e-instruct`). `llama-3.2-vision` is also listed but Cloudflare requires a one-time license "agree" before it runs |
 | `POST` | `/v1/completions` | Legacy text completion. Body: `{prompt, model?}` → `{choices:[{text}]}` |
-| `POST` | `/v1/embeddings` | Body: `{input: string\|string[], model?}` → `{data:[{embedding, index}]}` |
-| `POST` | `/v1/audio/transcriptions` | Multipart `file` upload → `{text}` (Whisper) |
+| `POST` | `/v1/embeddings` | Body: `{input: string\|string[], model?, encoding_format?}` → `{data:[{embedding, index}]}`. Only `encoding_format:"float"` is supported (others return 400) |
+| `POST` | `/v1/audio/transcriptions` | Multipart `file` upload → `{text}` (Whisper). `response_format:"text"` returns plain text; `srt`/`vtt` return 400. Optional `language` is forwarded to Whisper |
 | `POST` | `/v1/audio/speech` | Body: `{input, voice?, language?}` → audio bytes (`audio/mpeg` or `audio/wav`, TTS) |
 | `POST` | `/` | Legacy: `{prompt}` → raw `image/jpeg` bytes |
 
@@ -113,10 +114,34 @@ curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/images/g
 
 # Edit an existing image (image-to-image, FLUX.2) — multipart upload
 curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/images/edits \
-  -H "Authorization: Bearer your-s...-key" \
+  -H "Authorization: Bearer ***" \
   -F prompt="Turn this photo into a flat vector cartoon avatar portrait, same person, solid teal background" \
   -F image=@photo.jpg
 # …or JSON with a base64/data-URI image: {"prompt":"...","image":"data:image/jpeg;base64,..."}
+
+# Multi-image edit (up to 4 references) — multipart, repeated image fields
+curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/images/edits \
+  -H "Authorization: Bearer ***" \
+  -F prompt="place the subject of image 0 next to the subject of image 1, cartoon style, no text" \
+  -F image=@a.jpg -F image=@b.jpg
+
+# Multi-image edit — JSON images array (base64 or data URI, max 4)
+curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/images/edits \
+  -H "Authorization: Bearer ***" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt":"combine these into one scene","images":["<base64_a>","data:image/jpeg;base64,<base64_b>"]}'
+
+# Variation of an image (prompt optional)
+curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/images/variations \
+  -H "Authorization: Bearer ***" \
+  -F image=@photo.jpg
+
+# FLUX.2 text-to-image generation via /v1/images/generations
+curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/images/generations \
+  -H "Authorization: Bearer ***" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"flux-2-klein","prompt":"A cute robot cooking breakfast","size":"1024x1024"}'
+
 # Chat completion (text)
 curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/chat/completions \
   -H "Authorization: Bearer your-s...-key" \
@@ -177,6 +202,28 @@ const img = document.createElement("img");
 img.src = "data:image/jpeg;base64," + data.data[0].b64_json;
 document.body.appendChild(img);
 ```
+
+---
+
+## 🚫 Unsupported / differences
+
+These OpenAI features are **not** implemented (silently ignoring some extra fields is fine, but don't rely on them):
+
+- ❌ `POST /v1/moderations` — not implemented. Llama Guard on Workers AI returns an unstructured text verdict (e.g. `"unsafe\nS1"`), not the category labels/scores the OpenAI shape requires, so it isn't faked.
+- ❌ Chat `tools` / `tool_calls` / `n` / `logprobs`, and `response_format:"json_object"` — not supported (unknown fields are ignored).
+- ❌ Embeddings `dimensions` (bge vectors are a fixed 768) and `encoding_format:"base64"` (returns 400; only `"float"` works).
+- ❌ Transcription `response_format:"srt"` / `"vtt"` (returns 400), audio translations endpoint.
+- ❌ Edits `mask` parameter (returns 400 instead of being silently ignored).
+- ❌ Hosted image URLs — there's no R2/KV storage; `response_format:"url"` returns data URIs (`data:image/jpeg;base64,…`), as before.
+- ❌ Files / Batches / Fine-tuning / Assistants APIs — out of scope.
+
+**Limits & notes:**
+
+- 🎚️ Max **4 reference images** per edits call; reference images ≤512×512 are recommended (larger may slow or fail).
+- 🔢 `n` is clamped to **4** on image endpoints; `size` is clamped to 512–2048 per side.
+- 🐢 **FLUX.2 is slow** (multipart image-edit path, tens of seconds is normal) and burns free-tier neurons faster than FLUX.1 Schnell.
+- 🗣️ Speech `voice` values are ignored — the TTS voice is fixed by the selected Aura model/language; pass `language` (or a different `model`) instead.
+- ⚠️ Pending live verification: FLUX.1 `width`/`height` pass-through on generations and the Whisper `language` parameter are implemented but not yet verified against the live Worker.
 
 ---
 
