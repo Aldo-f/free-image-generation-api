@@ -83,9 +83,9 @@ Base URL (for OpenAI-compatible clients): `https://<your-worker-name>.<your-subd
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/v1/models` | List available models |
-| `GET` | `/v1/models/{id}` | Get one model by id or alias (e.g. `@cf/black-forest-labs/flux-1-schnell`, `flux-1-schnell`, `llama-3.3-70b`, `llama-3.2-vision`, `llava-1.5`, `bge-base-en-v1.5`) |
+| `GET` | `/v1/models/{id}` | Get one model by id or alias (e.g. `@cf/black-forest-labs/flux-1-schnell`, `flux-1-schnell`, `llama-3.3-70b`, `llama-4-scout`, `llama-3.2-vision`, `bge-base-en-v1.5`) |
 | `POST` | `/v1/images/generations` | Generate images. Body: `{prompt, model?, n?, response_format?}` → `{created, data:[{b64_json}]}` (or `{url}` data-URI when `response_format:"url"`) |
-| `POST` | `/v1/chat/completions` | Chat (text + vision). Body: `{model?, messages, temperature?, max_tokens?, stream?}` → OpenAI `chat.completion` (or SSE `chat.completion.chunk`s ending in `data: [DONE]` when `stream:true`). Vision: use `image_url` message parts with model `llama-3.2-vision` (or `llava-1.5`) |
+| `POST` | `/v1/chat/completions` | Chat (text + vision). Body: `{model?, messages, temperature?, max_tokens?, stream?}` → OpenAI `chat.completion` (or SSE `chat.completion.chunk`s ending in `data: [DONE]` when `stream:true`). Vision: use `image_url` message parts — the default vision model is `llama-4-scout` (`@cf/meta/llama-4-scout-17b-16e-instruct`). `llama-3.2-vision` is also listed but Cloudflare requires a one-time license "agree" before it runs |
 | `POST` | `/v1/completions` | Legacy text completion. Body: `{prompt, model?}` → `{choices:[{text}]}` |
 | `POST` | `/v1/embeddings` | Body: `{input: string\|string[], model?}` → `{data:[{embedding, index}]}` |
 | `POST` | `/v1/audio/transcriptions` | Multipart `file` upload → `{text}` (Whisper) |
@@ -125,7 +125,7 @@ curl -N -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/chat/
 curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/chat/completions \
   -H "Authorization: Bearer your-s...-key" \
   -H "Content-Type: application/json" \
-  -d '{"model":"llama-3.2-vision","messages":[{"role":"user","content":[{"type":"text","text":"What color is this image?"},{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII="}}]}]}'
+  -d '{"model":"llama-4-scout","messages":[{"role":"user","content":[{"type":"text","text":"What color is this image?"},{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII="}}]}]}'
 
 # Embeddings
 curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/embeddings \
