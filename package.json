@@ -1,0 +1,8 @@
+{
+  "name": "free-image-generation-api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/worker.test.mjs"
+  }
+}

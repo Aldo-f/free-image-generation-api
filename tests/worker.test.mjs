@@ -1,0 +1,279 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import worker from "../worker.js";
+
+const KEY = "test-key";
+
+function makeEnv(aiRun = async () => ({})) {
+    const calls = [];
+    return {
+        API_KEY: KEY,
+        calls,
+        AI: {
+            run: async (model, input) => {
+                calls.push({ model, input });
+                return aiRun(model, input);
+            },
+        },
+    };
+}
+
+async function call(env, path, { method = "GET", body, auth = true } = {}) {
+    const res = await worker.fetch(
+        new Request("https://worker.test" + path, {
+            method,
+            headers: {
+                ...(auth ? { Authorization: `Bearer ${KEY}` } : {}),
+                "Content-Type": "application/json",
+            },
+            body: body === undefined ? undefined : JSON.stringify(body),
+        }),
+        env,
+    );
+    return res;
+}
+
+const PNG_1PX = "data:image/jpeg;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+
+test("rejects unauthenticated requests", async () => {
+    const res = await call(makeEnv(), "/v1/models", { auth: false });
+    assert.equal(res.status, 401);
+});
+
+test("GET /v1/models lists the image model", async () => {
+    const res = await call(makeEnv(), "/v1/models");
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.ok(j.data.some((m) => m.id === "@cf/black-forest-labs/flux-1-schnell"));
+});
+
+test("POST /v1/images/generations returns b64_json for stream model", async () => {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]).buffer;
+    const env = makeEnv(async () => jpeg);
+    const res = await call(env, "/v1/images/generations", {
+        method: "POST",
+        body: { prompt: "a cat" },
+    });
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.equal(typeof j.data[0].b64_json, "string");
+    assert.equal(Buffer.from(j.data[0].b64_json, "base64")[0], 0xff);
+});
+
+test("root aliases normalize to /v1 paths", async () => {
+    const env = makeEnv(async () => ({ response: "hi" }));
+    const res = await call(env, "/chat/completions", {
+        method: "POST",
+        body: { messages: [{ role: "user", content: "hi" }] },
+    });
+    assert.equal(res.status, 200);
+});
+
+test("GET /v1/models includes chat, vision and embedding models", async () => {
+    const res = await call(makeEnv(), "/v1/models");
+    const j = await res.json();
+    const ids = j.data.map((m) => m.id);
+    for (const expected of [
+        "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        "@cf/meta/llama-3.2-11b-vision-instruct",
+        "@cf/baai/bge-base-en-v1.5",
+    ]) {
+        assert.ok(ids.includes(expected), `missing ${expected}: ${ids.join(",")}`);
+    }
+    assert.equal(new Set(ids).size, ids.length); // no duplicate canonical ids
+});
+
+test("GET /v1/models/{id} resolves aliases and 404s unknown", async () => {
+    const env = makeEnv();
+    const ok = await call(env, "/v1/models/llama-3.3-70b");
+    assert.equal(ok.status, 200);
+    assert.equal((await ok.json()).id, "@cf/meta/llama-3.3-70b-instruct-fp8-fast");
+    const urlEncoded = await call(env, "/v1/models/@cf%2Fbaai%2Fbge-base-en-v1.5");
+    assert.equal(urlEncoded.status, 200);
+    const missing = await call(env, "/v1/models/gpt-4o");
+    assert.equal(missing.status, 404);
+});
+
+test("POST /v1/chat/completions returns OpenAI chat shape", async () => {
+    const env = makeEnv(async () => ({
+        response: "Hello!",
+        usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+    }));
+    const res = await call(env, "/v1/chat/completions", {
+        method: "POST",
+        body: { messages: [{ role: "user", content: "hi" }] },
+    });
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.equal(j.object, "chat.completion");
+    assert.equal(j.choices[0].message.role, "assistant");
+    assert.equal(j.choices[0].message.content, "Hello!");
+    assert.equal(j.usage.total_tokens, 5);
+    assert.equal(env.calls[0].model, "@cf/meta/llama-3.3-70b-instruct-fp8-fast");
+});
+
+test("chat completions validates messages and model type", async () => {
+    const env = makeEnv(async () => ({ response: "x" }));
+    const noMessages = await call(env, "/v1/chat/completions", { method: "POST", body: {} });
+    assert.equal(noMessages.status, 400);
+    const wrongType = await call(env, "/v1/chat/completions", {
+        method: "POST",
+        body: { model: "@cf/black-forest-labs/flux-1-schnell", messages: [{ role: "user", content: "hi" }] },
+    });
+    assert.equal(wrongType.status, 400);
+});
+
+test("chat completions supports SSE streaming", async () => {
+    const upstream = new ReadableStream({
+        start(c) {
+            const enc = new TextEncoder();
+            c.enqueue(enc.encode('data: {"response":"Hel"}\n\n'));
+            c.enqueue(enc.encode('data: {"response":"lo"}\n\n'));
+            c.enqueue(enc.encode("data: [DONE]\n\n"));
+            c.close();
+        },
+    });
+    const env = makeEnv(async () => upstream);
+    const res = await call(env, "/v1/chat/completions", {
+        method: "POST",
+        body: { messages: [{ role: "user", content: "hi" }], stream: true },
+    });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("Content-Type"), /text\/event-stream/);
+    const text = await res.text();
+    assert.ok(text.includes('"Hel"') && text.includes('"lo"'), text);
+    assert.ok(text.trimEnd().endsWith("data: [DONE]"), text);
+});
+
+test("vision model receives multimodal messages unchanged", async () => {
+    const env = makeEnv(async () => ({ response: "It is white." }));
+    const res = await call(env, "/v1/chat/completions", {
+        method: "POST",
+        body: {
+            model: "@cf/meta/llama-3.2-11b-vision-instruct",
+            messages: [{
+                role: "user",
+                content: [
+                    { type: "text", text: "What color is this?" },
+                    { type: "image_url", image_url: { url: PNG_1PX } },
+                ],
+            }],
+        },
+    });
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.equal(j.choices[0].message.content, "It is white.");
+    assert.equal(env.calls[0].model, "@cf/meta/llama-3.2-11b-vision-instruct");
+    assert.equal(env.calls[0].input.messages[0].content[1].image_url.url, PNG_1PX);
+});
+
+test("llava model gets {image:[bytes], prompt} transformed input", async () => {
+    const env = makeEnv(async () => ({ description: "A white square." }));
+    const res = await call(env, "/v1/chat/completions", {
+        method: "POST",
+        body: {
+            model: "llava-1.5",
+            messages: [{
+                role: "user",
+                content: [
+                    { type: "text", text: "Describe this." },
+                    { type: "image_url", image_url: { url: PNG_1PX } },
+                ],
+            }],
+        },
+    });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).choices[0].message.content, "A white square.");
+    const input = env.calls[0].input;
+    assert.equal(env.calls[0].model, "@cf/llava-hf/llava-1.5-7b-hf");
+    assert.match(input.prompt, /Describe this\./);
+    assert.ok(Array.isArray(input.image) && input.image.length > 50);
+    assert.equal(input.image[0], 0x89); // PNG magic byte
+});
+
+test("POST /v1/embeddings returns vector list for string and array input", async () => {
+    const env = makeEnv(async () => ({ shape: [2, 3], data: [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]] }));
+    const one = await call(env, "/v1/embeddings", { method: "POST", body: { input: "hello" } });
+    assert.equal(one.status, 200);
+    const j1 = await one.json();
+    assert.equal(j1.data[0].object, "embedding");
+    assert.deepEqual(j1.data[0].embedding, [0.1, 0.2, 0.3]);
+    assert.equal(j1.data[0].index, 0);
+    const many = await call(env, "/v1/embeddings", { method: "POST", body: { input: ["a", "b"] } });
+    const j2 = await many.json();
+    assert.equal(j2.data.length, 2);
+    assert.equal(j2.data[1].index, 1);
+    assert.deepEqual(env.calls[0].input, { text: ["hello"] });
+    const bad = await call(env, "/v1/embeddings", { method: "POST", body: {} });
+    assert.equal(bad.status, 400);
+});
+
+test("POST /v1/completions maps prompt to chat and returns text choice", async () => {
+    const env = makeEnv(async () => ({ response: "Once upon a time", usage: { prompt_tokens: 1, completion_tokens: 4, total_tokens: 5 } }));
+    const res = await call(env, "/v1/completions", {
+        method: "POST",
+        body: { prompt: "Write a story about" },
+    });
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.equal(j.object, "text_completion");
+    assert.equal(j.choices[0].text, "Once upon a time");
+    assert.deepEqual(env.calls[0].input.messages, [{ role: "user", content: "Write a story about" }]);
+});
+
+test("GET / advertises all endpoints", async () => {
+    const res = await call(makeEnv(), "/");
+    const j = await res.json();
+    for (const k of ["models", "images_generations", "chat_completions", "completions", "embeddings"]) {
+        assert.ok(j.endpoints[k], `missing endpoint key ${k}`);
+    }
+});
+
+test("legacy POST / returns JPEG bytes", async () => {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]).buffer;
+    const env = makeEnv(async () => jpeg);
+    const res = await call(env, "/", { method: "POST", body: { prompt: "a cat" } });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("Content-Type"), /image\/jpeg/);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    assert.equal(bytes[0], 0xff);
+});
+
+test("images generations supports response_format url and n clamp", async () => {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]).buffer;
+    const env = makeEnv(async () => jpeg);
+    const res = await call(env, "/v1/images/generations", {
+        method: "POST",
+        body: { prompt: "a cat", n: 99, response_format: "url" },
+    });
+    const j = await res.json();
+    assert.equal(j.data.length, 4); // clamped to max 4
+    assert.ok(j.data[0].url.startsWith("data:image/jpeg;base64,"));
+});
+
+test("POST /v1/audio/transcriptions returns {text}", async () => {
+    const env = makeEnv(async () => ({ text: "hello world" }));
+    const fd = new FormData();
+    fd.append("file", new Blob([new Uint8Array([1, 2, 3])], { type: "audio/wav" }), "a.wav");
+    const res = await worker.fetch(new Request("https://worker.test/v1/audio/transcriptions", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${KEY}` },
+        body: fd,
+    }), env);
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).text, "hello world");
+    assert.ok(env.calls[0].input.audio instanceof ArrayBuffer);
+});
+
+test("POST /v1/audio/speech returns audio bytes", async () => {
+    const audio = new Uint8Array([0x49, 0x44, 0x33]).buffer; // "ID3"
+    const env = makeEnv(async () => audio);
+    const res = await call(env, "/v1/audio/speech", {
+        method: "POST",
+        body: { input: "Hello world", voice: "alloy" },
+    });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("Content-Type"), /audio/);
+    assert.equal((new Uint8Array(await res.arrayBuffer()))[0], 0x49);
+    assert.equal(env.calls[0].input.prompt, "Hello world");
+});

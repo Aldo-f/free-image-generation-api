@@ -3,12 +3,56 @@
 // Routes:
 //   POST /                          legacy: {prompt} -> JPEG bytes
 //   GET  /v1/models                 OpenAI-compatible model list
+//   GET  /v1/models/{id}            single model (id or alias)
 //   POST /v1/images/generations     OpenAI-compatible: {prompt, model?, n?, response_format?}
 //                                   -> {created, data:[{b64_json}]} (or {url: data-uri} if response_format="url")
+//   POST /v1/chat/completions       {model?, messages, stream?, temperature?, max_tokens?, ...}
+//                                   -> chat.completion / SSE chunks (text + vision via image_url parts)
+//   POST /v1/completions            legacy {prompt, model?} -> {choices:[{text}]}
+//   POST /v1/embeddings             {input, model?} -> {data:[{embedding, index}]}
+//   POST /v1/audio/transcriptions   multipart file -> {text}            (Whisper)
+//   POST /v1/audio/speech           {input, language?} -> audio bytes   (TTS)
 //
 // Auth: Authorization: Bearer <API_KEY>  (or x-api-key: <API_KEY>)
 
-const MODEL = "@cf/black-forest-labs/flux-1-schnell";
+const IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
+const CHAT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+const VISION_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct";
+const LLAVA_MODEL = "@cf/llava-hf/llava-1.5-7b-hf";
+const EMBED_MODEL = "@cf/baai/bge-base-en-v1.5";
+const WHISPER_MODEL = "@cf/openai/whisper";
+const TTS_MODEL = "@cf/myshell-ai/melotts";
+
+// OpenAI-facing id/alias -> Workers AI model + capability type
+const MODELS = {
+    [IMAGE_MODEL]: { id: IMAGE_MODEL, type: "image" },
+    "flux-1-schnell": { id: IMAGE_MODEL, type: "image" },
+    [CHAT_MODEL]: { id: CHAT_MODEL, type: "chat" },
+    "llama-3.3-70b": { id: CHAT_MODEL, type: "chat" },
+    [VISION_MODEL]: { id: VISION_MODEL, type: "vision" },
+    "llama-3.2-vision": { id: VISION_MODEL, type: "vision" },
+    [LLAVA_MODEL]: { id: LLAVA_MODEL, type: "vision-llava" },
+    "llava-1.5": { id: LLAVA_MODEL, type: "vision-llava" },
+    [EMBED_MODEL]: { id: EMBED_MODEL, type: "embedding" },
+    "bge-base-en-v1.5": { id: EMBED_MODEL, type: "embedding" },
+    [WHISPER_MODEL]: { id: WHISPER_MODEL, type: "audio-stt" },
+    [TTS_MODEL]: { id: TTS_MODEL, type: "audio-tts" },
+};
+
+function resolveModel(id, fallback) {
+    return (id && MODELS[id]) || fallback || null;
+}
+
+function publicModels() {
+    const seen = new Set();
+    const out = [];
+    for (const m of Object.values(MODELS)) {
+        if (seen.has(m.id)) continue;
+        seen.add(m.id);
+        out.push({ id: m.id, object: "model", created: 0, owned_by: "cloudflare-workers-ai" });
+    }
+    return out;
+}
 
 const CORS = {
     "Access-Control-Allow-Origin": "*",
@@ -28,6 +72,11 @@ export default {
         if (path === "/models") path = "/v1/models";
         if (path.startsWith("/models/")) path = "/v1/models/" + path.slice("/models/".length);
         if (path === "/images/generations") path = "/v1/images/generations";
+        if (path === "/chat/completions") path = "/v1/chat/completions";
+        if (path === "/embeddings") path = "/v1/embeddings";
+        if (path === "/completions") path = "/v1/completions";
+        if (path === "/audio/transcriptions") path = "/v1/audio/transcriptions";
+        if (path === "/audio/speech") path = "/v1/audio/speech";
         url.pathname = path;
 
         if (request.method === "OPTIONS") {
@@ -48,22 +97,16 @@ export default {
             if (request.method === "GET" && url.pathname === "/v1/models") {
                 return json({
                     object: "list",
-                    data: [
-                        {
-                            id: MODEL,
-                            object: "model",
-                            created: Math.floor(Date.now() / 1000),
-                            owned_by: "cloudflare-workers-ai",
-                        },
-                    ],
+                    data: publicModels().map((m) => ({ ...m, created: Math.floor(Date.now() / 1000) })),
                 });
             }
 
             const modelMatch = url.pathname.match(/^\/v1\/models\/(.+)$/);
             if (request.method === "GET" && modelMatch) {
                 const id = decodeURIComponent(modelMatch[1]);
-                if (id === MODEL || id === "flux-1-schnell") {
-                    return json({ id: MODEL, object: "model", owned_by: "cloudflare-workers-ai" });
+                const meta = resolveModel(id);
+                if (meta) {
+                    return json({ id: meta.id, object: "model", created: Math.floor(Date.now() / 1000), owned_by: "cloudflare-workers-ai" });
                 }
                 return jsonError(`Model not found: ${id}`, 404);
             }
@@ -87,6 +130,82 @@ export default {
                 return json({ created: Math.floor(Date.now() / 1000), data });
             }
 
+            if (request.method === "POST" && url.pathname === "/v1/chat/completions") {
+                const body = await request.json().catch(() => ({}));
+                if (!Array.isArray(body.messages) || body.messages.length === 0) {
+                    return jsonError("messages is required and must be a non-empty array", 400);
+                }
+                const meta = resolveModel(body.model, MODELS[CHAT_MODEL]);
+                if (!meta || (meta.type !== "chat" && meta.type !== "vision" && meta.type !== "vision-llava")) {
+                    return jsonError(`Model not found: ${body.model}`, 400);
+                }
+                const r = await runChat(env, meta, body.messages, body);
+                return r instanceof Response ? r : chatCompletionJson(r);
+            }
+
+            if (request.method === "POST" && url.pathname === "/v1/embeddings") {
+                const body = await request.json().catch(() => ({}));
+                const meta = resolveModel(body.model, MODELS[EMBED_MODEL]);
+                if (!meta || meta.type !== "embedding") {
+                    return jsonError(`Model not found: ${body.model}`, 400);
+                }
+                const inputs = Array.isArray(body.input) ? body.input : [body.input];
+                if (inputs.length === 0 || inputs.some((t) => typeof t !== "string" || !t)) {
+                    return jsonError("input is required (string or array of strings)", 400);
+                }
+                const result = await env.AI.run(meta.id, { text: inputs });
+                return json({
+                    object: "list",
+                    data: result.data.map((embedding, index) => ({ object: "embedding", embedding, index })),
+                    model: meta.id,
+                    usage: { prompt_tokens: 0, total_tokens: 0 },
+                });
+            }
+
+            if (request.method === "POST" && url.pathname === "/v1/completions") {
+                const body = await request.json().catch(() => ({}));
+                const prompt = Array.isArray(body.prompt) ? body.prompt.join("\n") : body.prompt;
+                if (typeof prompt !== "string" || !prompt.trim()) {
+                    return jsonError("prompt is required", 400);
+                }
+                const meta = resolveModel(body.model, MODELS[CHAT_MODEL]);
+                if (!meta || meta.type !== "chat") {
+                    return jsonError(`Model not found: ${body.model}`, 400);
+                }
+                const r = await runChat(env, meta, [{ role: "user", content: prompt }], { ...body, stream: false });
+                return json({
+                    id: r.id, object: "text_completion", created: r.created, model: r.modelId,
+                    choices: [{ index: 0, text: r.text, finish_reason: "stop" }],
+                    usage: r.usage,
+                });
+            }
+
+            if (request.method === "POST" && url.pathname === "/v1/audio/transcriptions") {
+                const form = await request.formData().catch(() => null);
+                const file = form?.get("file");
+                if (!file) return jsonError("file upload is required (multipart/form-data)", 400);
+                const audio = await file.arrayBuffer();
+                const result = await env.AI.run(WHISPER_MODEL, { audio });
+                return json({ text: result?.text ?? result?.transcription ?? "" });
+            }
+
+            if (request.method === "POST" && url.pathname === "/v1/audio/speech") {
+                const body = await request.json().catch(() => ({}));
+                if (typeof body.input !== "string" || !body.input.trim()) {
+                    return jsonError("input is required", 400);
+                }
+                const stream = await env.AI.run(TTS_MODEL, {
+                    prompt: body.input,
+                    lang: body.language || "en",
+                });
+                const buf = await new Response(stream).arrayBuffer();
+                const head = new TextDecoder().decode(new Uint8Array(buf.slice(0, 4)));
+                const contentType = head === "RIFF" ? "audio/wav" : "audio/mpeg";
+                return new Response(buf, {
+                    headers: { "Content-Type": contentType, ...CORS },
+                });
+            }
+
             if (request.method === "POST" && url.pathname === "/") {
                 const body = await request.json().catch(() => ({}));
                 if (!body.prompt) return json({ error: "Prompt is required" }, 400);
@@ -99,23 +218,28 @@ export default {
             if (request.method === "GET" && url.pathname === "/") {
                 return json({
                     service: "free-image-generation-api",
-                    model: MODEL,
+                    model: IMAGE_MODEL,
                     endpoints: {
                         models: "/v1/models",
                         images_generations: "/v1/images/generations",
+                        chat_completions: "/v1/chat/completions",
+                        completions: "/v1/completions",
+                        embeddings: "/v1/embeddings",
+                        audio_transcriptions: "/v1/audio/transcriptions",
+                        audio_speech: "/v1/audio/speech",
                     },
                 });
             }
 
             return jsonError("Not found", 404);
         } catch (err) {
-            return jsonError(`Failed to generate image: ${err.message}`, 500);
+            return jsonError(`Request failed: ${err.message}`, 500);
         }
     },
 };
 
 async function generateImage(env, prompt) {
-    const result = await env.AI.run(MODEL, { prompt });
+    const result = await env.AI.run(IMAGE_MODEL, { prompt });
 
     // Flux models return { image: "<base64 JPEG>" }
     if (result && typeof result.image === "string") {
@@ -131,6 +255,125 @@ async function generateImage(env, prompt) {
         : await new Response(result).arrayBuffer();
     const bytes = new Uint8Array(buf);
     return { bytes, base64: toBase64(bytes) };
+}
+
+function normalizeUsage(u) {
+    return {
+        prompt_tokens: u?.prompt_tokens ?? 0,
+        completion_tokens: u?.completion_tokens ?? 0,
+        total_tokens: u?.total_tokens ?? ((u?.prompt_tokens ?? 0) + (u?.completion_tokens ?? 0)),
+    };
+}
+
+// Workers AI text results: chat -> {response}, llava -> {description}
+function extractText(result) {
+    if (typeof result === "string") return result;
+    return result?.response ?? result?.description ?? "";
+}
+
+function chatId() {
+    return "chatcmpl-" + Array.from(crypto.getRandomValues(new Uint8Array(6)))
+        .map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Convert a Workers AI SSE stream (data: {"response":"tok",...}) into OpenAI
+// chat.completion.chunk SSE, terminated by `data: [DONE]`.
+function toOpenAISSE(upstream, modelId, id, created) {
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    let buffer = "";
+    const tf = new TransformStream({
+        transform(chunk, controller) {
+            buffer += dec.decode(chunk, { stream: true });
+            let idx;
+            while ((idx = buffer.indexOf("\n")) >= 0) {
+                const line = buffer.slice(0, idx).trim();
+                buffer = buffer.slice(idx + 1);
+                if (!line.startsWith("data:")) continue;
+                const payload = line.slice(5).trim();
+                if (!payload || payload === "[DONE]") continue;
+                try {
+                    const j = JSON.parse(payload);
+                    const txt = j.response ?? j.description ?? "";
+                    if (!txt) continue;
+                    controller.enqueue(enc.encode("data: " + JSON.stringify({
+                        id, object: "chat.completion.chunk", created, model: modelId,
+                        choices: [{ index: 0, delta: { content: txt }, finish_reason: null }],
+                    }) + "\n\n"));
+                } catch { /* ignore partial/non-JSON lines */ }
+            }
+        },
+        flush(controller) {
+            controller.enqueue(enc.encode("data: " + JSON.stringify({
+                id, object: "chat.completion.chunk", created, model: modelId,
+                choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+            }) + "\n\n"));
+            controller.enqueue(enc.encode("data: [DONE]\n\n"));
+        },
+    });
+    return upstream.pipeThrough(tf);
+}
+
+// Returns { text, usage, id, created, modelId } for non-streaming, or a Response for streaming.
+async function runChat(env, meta, messages, body) {
+    const opts = { messages };
+    for (const k of ["temperature", "max_tokens", "top_p", "top_k", "repetition_penalty"]) {
+        if (body[k] !== undefined && body[k] !== null) opts[k] = body[k];
+    }
+    if (meta.type === "vision-llava") {
+        const { image, prompt } = llavaInput(messages);
+        const llavaOpts = { prompt, max_tokens: opts.max_tokens ?? 512 };
+        if (image) llavaOpts.image = image;
+        return finishChat(env, meta, llavaOpts, body);
+    }
+    return finishChat(env, meta, opts, body);
+}
+
+async function finishChat(env, meta, opts, body) {
+    const id = chatId();
+    const created = Math.floor(Date.now() / 1000);
+    if (body.stream) {
+        const upstream = await env.AI.run(meta.id, { ...opts, stream: true });
+        return new Response(toOpenAISSE(upstream, meta.id, id, created), {
+            headers: { "Content-Type": "text/event-stream", ...CORS },
+        });
+    }
+    const result = await env.AI.run(meta.id, opts);
+    return {
+        text: extractText(result),
+        usage: normalizeUsage(result?.usage),
+        id, created, modelId: meta.id,
+    };
+}
+
+function chatCompletionJson(r) {
+    return json({
+        id: r.id, object: "chat.completion", created: r.created, model: r.modelId,
+        choices: [{ index: 0, message: { role: "assistant", content: r.text }, finish_reason: "stop" }],
+        usage: r.usage,
+    });
+}
+
+// OpenAI multimodal messages -> llava {prompt, image:[byte,...]}
+// Takes the text of all parts and the first data-URI image found.
+function llavaInput(messages) {
+    let prompt = "";
+    let image = null;
+    for (const m of messages) {
+        const parts = Array.isArray(m.content) ? m.content : [{ type: "text", text: String(m.content ?? "") }];
+        for (const p of parts) {
+            if (p.type === "text" && p.text) prompt += p.text + " ";
+            if (p.type === "image_url" && !image) {
+                const url = p.image_url?.url || "";
+                const match = url.match(/^data:[^;,]+;base64,(.*)$/s);
+                if (match) {
+                    const bytes = Uint8Array.from(atob(match[1].replace(/\s/g, "")), (c) => c.codePointAt(0));
+                    image = Array.from(bytes);
+                }
+            }
+        }
+    }
+    return { image, prompt: prompt.trim() };
 }
 
 function toBase64(bytes) {
