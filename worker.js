@@ -146,8 +146,8 @@ export default {
             }
 
             if (request.method === "POST" && url.pathname === "/v1/images/edits") {
-                let prompt, modelId, responseFormat;
-                let imageBytes = null;
+                let prompt, modelId, responseFormat, size, seed, steps, guidance, nRaw;
+                let images = []; // [{bytes, type}] — 1..4 reference images
                 const ctype = request.headers.get("content-type") || "";
                 if (ctype.includes("multipart/form-data")) {
                     const form = await request.formData().catch(() => null);
@@ -155,19 +155,30 @@ export default {
                     prompt = form.get("prompt");
                     modelId = form.get("model");
                     responseFormat = form.get("response_format");
-                    const file = form.get("image");
-                    if (file && typeof file.arrayBuffer === "function") {
-                        imageBytes = new Uint8Array(await file.arrayBuffer());
+                    size = form.get("size"); seed = form.get("seed");
+                    steps = form.get("steps"); guidance = form.get("guidance"); nRaw = form.get("n");
+                    if (form.has("mask")) return jsonError("mask is not supported by FLUX.2 edits", 400);
+                    const indexed = [];
+                    for (let i = 0; i < 4; i++) {
+                        const f = form.get(`input_image_${i}`);
+                        if (f && typeof f.arrayBuffer === "function") indexed.push(f);
+                    }
+                    const files = indexed.length ? indexed : form.getAll("image").filter((f) => typeof f.arrayBuffer === "function");
+                    for (const f of files) {
+                        images.push({ bytes: new Uint8Array(await f.arrayBuffer()), type: f.type || "image/jpeg" });
                     }
                 } else {
                     const body = await request.json().catch(() => ({}));
-                    prompt = body.prompt;
-                    modelId = body.model;
-                    responseFormat = body.response_format;
-                    if (typeof body.image === "string" && body.image) {
-                        const b64 = body.image.replace(/^data:[^;,]+;base64,/, "").replace(/\s/g, "");
+                    prompt = body.prompt; modelId = body.model; responseFormat = body.response_format;
+                    size = body.size; seed = body.seed; steps = body.steps; guidance = body.guidance; nRaw = body.n;
+                    if (body.mask) return jsonError("mask is not supported by FLUX.2 edits", 400);
+                    const raws = Array.isArray(body.images) ? body.images : (body.image ? [body.image] : []);
+                    for (const raw of raws) {
+                        if (typeof raw !== "string" || !raw) return jsonError("images must be base64 strings or data URIs", 400);
+                        const m = raw.match(/^data:([^;,]+);base64,/);
+                        const b64 = (m ? raw.slice(m[0].length) : raw).replace(/\s/g, "");
                         try {
-                            imageBytes = Uint8Array.from(atob(b64), (c) => c.codePointAt(0));
+                            images.push({ bytes: Uint8Array.from(atob(b64), (c) => c.codePointAt(0)), type: m ? m[1] : "image/jpeg" });
                         } catch {
                             return jsonError("image is not valid base64", 400);
                         }
@@ -176,18 +187,26 @@ export default {
                 if (typeof prompt !== "string" || !prompt.trim()) {
                     return jsonError("Prompt is required", 400);
                 }
-                if (!imageBytes || imageBytes.length === 0) {
-                    return jsonError("Image is required (JSON {image: <base64>} or multipart file field 'image')", 400);
+                if (images.length === 0) {
+                    return jsonError("At least one image is required (JSON {image} or {images:[...]}, or multipart fields 'image'/'input_image_N')", 400);
+                }
+                if (images.length > 4) {
+                    return jsonError("At most 4 reference images are supported", 400);
                 }
                 const meta = resolveModel(modelId, MODELS[IMAGE_EDIT_MODEL]);
                 if (!meta || meta.type !== "image-edit") {
                     return jsonError(`Model not found: ${modelId}`, 400);
                 }
-                const img = await editImage(env, meta.id, prompt, imageBytes);
-                const item = responseFormat === "url"
-                    ? { url: `data:image/jpeg;base64,${img.base64}` }
-                    : { b64_json: img.base64 };
-                return json({ created: Math.floor(Date.now() / 1000), data: [item] });
+                const n = Math.min(4, Math.max(1, parseInt(nRaw, 10) || 1));
+                const { width, height } = parseSize(size);
+                const data = [];
+                for (let i = 0; i < n; i++) {
+                    const img = await editImage(env, meta.id, prompt, images, { width, height, steps, guidance, seed });
+                    data.push(responseFormat === "url"
+                        ? { url: `data:image/jpeg;base64,${img.base64}` }
+                        : { b64_json: img.base64 });
+                }
+                return json({ created: Math.floor(Date.now() / 1000), data });
             }
 
             if (request.method === "POST" && url.pathname === "/v1/chat/completions") {
@@ -321,33 +340,39 @@ async function generateImage(env, prompt) {
     return imageResultToBytes(await env.AI.run(IMAGE_MODEL, { prompt }));
 }
 
-// FLUX.2 image-to-image: editing models take multipart input. Documented
-// Workers binding shape: { multipart: { body: <stream>, contentType } } where
-// the stream comes from a Request built on a FormData with 'input_image_0' fields.
-async function editImage(env, modelId, prompt, bytes) {
-    const blob = new Blob([bytes], { type: "image/jpeg" });
-    const makeAttempt = () => {
-        const form = new FormData();
-        form.append("prompt", prompt);
-        form.append("input_image_0", blob, "image.jpg");
-        const formRequest = new Request("http://dummy", { method: "POST", body: form });
-        return {
-            multipart: {
-                body: formRequest.body,
-                contentType: formRequest.headers.get("content-type") || "multipart/form-data",
-            },
-        };
+// FLUX.2 image-to-image / text-to-image: editing models take multipart input.
+// Documented Workers binding shape: { multipart: { body: <stream>, contentType } }
+// with reference images as 'input_image_0'..'input_image_3' form fields.
+// `images` is [{bytes: Uint8Array, type: string}] (empty array = text-to-image).
+async function editImage(env, modelId, prompt, images, opts = {}) {
+    const form = new FormData();
+    form.append("prompt", prompt);
+    images.forEach((im, i) => {
+        form.append(`input_image_${i}`, new Blob([im.bytes], { type: im.type || "image/jpeg" }), `image_${i}.jpg`);
+    });
+    if (opts.width) form.append("width", String(opts.width));
+    if (opts.height) form.append("height", String(opts.height));
+    const si = parseInt(opts.steps, 10);
+    if (Number.isFinite(si)) form.append("steps", String(si));
+    const gf = parseFloat(opts.guidance);
+    if (Number.isFinite(gf)) form.append("guidance", String(gf));
+    const di = parseInt(opts.seed, 10);
+    if (Number.isFinite(di)) form.append("seed", String(di));
+    const formRequest = new Request("http://dummy", { method: "POST", body: form });
+    const input = {
+        multipart: {
+            body: formRequest.body,
+            contentType: formRequest.headers.get("content-type") || "multipart/form-data",
+        },
     };
-    const attempts = [makeAttempt];
-    let lastErr;
-    for (const make of attempts) {
-        try {
-            return await imageResultToBytes(await env.AI.run(modelId, make()));
-        } catch (err) {
-            lastErr = err;
-        }
-    }
-    throw lastErr;
+    return imageResultToBytes(await env.AI.run(modelId, input));
+}
+
+function parseSize(size) {
+    const m = typeof size === "string" && size.match(/^(\d{2,4})x(\d{2,4})$/);
+    if (!m) return {};
+    const clamp = (v) => Math.min(1920, Math.max(256, parseInt(v, 10)));
+    return { width: clamp(m[1]), height: clamp(m[2]) };
 }
 
 function normalizeUsage(u) {

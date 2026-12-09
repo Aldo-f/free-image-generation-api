@@ -313,3 +313,43 @@ test("POST /v1/audio/speech returns audio bytes", async () => {
     assert.equal(env.calls[0].input.text, "Hello world");
     assert.equal(env.calls[0].model, "@cf/deepgram/aura-2-en");
 });
+
+async function formText(call) {
+    return await new Response(call.input.multipart.body).text();
+}
+
+test("POST /v1/images/edits accepts JSON images array (multi-reference)", async () => {
+    const env = makeEnv(async () => ({ image: "Zm9v" }));
+    const res = await call(env, "/v1/images/edits", {
+        method: "POST",
+        body: { prompt: "place the subject of image 0 next to the subject of image 1", images: ["aGVsbG8=", "data:image/jpeg;base64,aGVsbG8="] },
+    });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).data[0].b64_json, "Zm9v");
+    const text = await formText(env.calls[0]);
+    assert.match(text, /name="input_image_0"/);
+    assert.match(text, /name="input_image_1"/);
+});
+
+test("POST /v1/images/edits accepts repeated multipart image files", async () => {
+    const env = makeEnv(async () => ({ image: "Zm9v" }));
+    const form = new FormData();
+    form.append("prompt", "combine image 0 and image 1");
+    form.append("image", new Blob([new Uint8Array([1])], { type: "image/jpeg" }), "a.jpg");
+    form.append("image", new Blob([new Uint8Array([2])], { type: "image/jpeg" }), "b.jpg");
+    const res = await worker.fetch(new Request("https://worker.test/v1/images/edits", {
+        method: "POST", headers: { Authorization: `Bearer ${KEY}` }, body: form,
+    }), env);
+    assert.equal(res.status, 200);
+    const text = await formText(env.calls[0]);
+    assert.match(text, /name="input_image_0"/);
+    assert.match(text, /name="input_image_1"/);
+});
+
+test("POST /v1/images/edits rejects more than 4 images", async () => {
+    const res = await call(makeEnv(), "/v1/images/edits", {
+        method: "POST",
+        body: { prompt: "x", images: ["QQ==", "QQ==", "QQ==", "QQ==", "QQ=="] },
+    });
+    assert.equal(res.status, 400);
+});
