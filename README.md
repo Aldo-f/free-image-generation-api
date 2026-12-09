@@ -84,9 +84,9 @@ Base URL (for OpenAI-compatible clients): `https://<your-worker-name>.<your-subd
 |--------|------|-------------|
 | `GET` | `/v1/models` | List available models |
 | `GET` | `/v1/models/{id}` | Get one model by id or alias (e.g. `@cf/black-forest-labs/flux-1-schnell`, `flux-1-schnell`, `llama-3.3-70b`, `llama-4-scout`, `llama-3.2-vision`, `bge-base-en-v1.5`) |
-| `POST` | `/v1/images/generations` | Generate images. Body: `{prompt, model?, n?, size?, seed?, response_format?}` → `{created, data:[{b64_json}]}` (or `{url}` data-URI when `response_format:"url"`). FLUX.2 models (`flux-2-klein-4b`, `flux-2-klein-9b`, `flux-2-dev`) route through the FLUX.2 multipart path even for text-to-image; `size` is `"WxH"` (clamped 512–2048) |
+| `POST` | `/v1/images/generations` | Generate images. Body: `{prompt, model?, n?, size?, seed?, response_format?}` → `{created, data:[{b64_json}]}` (or `{url}` data-URI when `response_format:"url"`). FLUX.2 models (`flux-2-klein-4b`, `flux-2-klein-9b`, `flux-2-dev`) route through the FLUX.2 multipart path even for text-to-image; `size` is `"WxH"` (clamped 256–1920) |
 | `POST` | `/v1/images/edits` | Image-to-image / editing with **up to 4 reference images** (FLUX.2, default `@cf/black-forest-labs/flux-2-klein-4b`). JSON body `{prompt, images: [<base64 or data URI>…], image?, model?, n?, size?, seed?, steps?, guidance?}` or multipart form-data with repeated `image` file fields (or `input_image_0`…`input_image_3`), `prompt`, `model?`, … → `{created, data:[{b64_json}]}`. Reference images are passed to the model in order, so likeness/composition carry over; `n` is clamped to 4. `mask` is **not** supported (returns 400) |
-| `POST` | `/v1/images/variations` | Like edits, but creates a variation of one image. Multipart `image` file required; `prompt` optional (defaults to a "create a variation" prompt if omitted); `n`, `size`, `seed` accepted |
+| `POST` | `/v1/images/variations` | Like edits, but creates a variation of one image. Multipart `image` file OR JSON body `{image}`/`{images:[…]}` required; `prompt` optional (defaults to a "create a variation" prompt if omitted); `n`, `size`, `seed` accepted |
 | `POST` | `/v1/chat/completions` | Chat (text + vision). Body: `{model?, messages, temperature?, max_tokens?, stream?}` → OpenAI `chat.completion` (or SSE `chat.completion.chunk`s ending in `data: [DONE]` when `stream:true`). Vision: use `image_url` message parts — the default vision model is `llama-4-scout` (`@cf/meta/llama-4-scout-17b-16e-instruct`). `llama-3.2-vision` is also listed but Cloudflare requires a one-time license "agree" before it runs |
 | `POST` | `/v1/completions` | Legacy text completion. Body: `{prompt, model?}` → `{choices:[{text}]}` |
 | `POST` | `/v1/embeddings` | Body: `{input: string\|string[], model?, encoding_format?}` → `{data:[{embedding, index}]}`. Only `encoding_format:"float"` is supported (others return 400) |
@@ -220,7 +220,7 @@ These OpenAI features are **not** implemented (silently ignoring some extra fiel
 **Limits & notes:**
 
 - 🎚️ Max **4 reference images** per edits call; reference images ≤512×512 are recommended (larger may slow or fail).
-- 🔢 `n` is clamped to **4** on image endpoints; `size` is clamped to 512–2048 per side.
+- 🔢 `n` is clamped to **4** on image endpoints; `size` is clamped to 256–1920 per side.
 - 🐢 **FLUX.2 is slow** (multipart image-edit path, tens of seconds is normal) and burns free-tier neurons faster than FLUX.1 Schnell.
 - 🗣️ Speech `voice` values are ignored — the TTS voice is fixed by the selected Aura model/language; pass `language` (or a different `model`) instead.
 - ⚠️ Pending live verification: FLUX.1 `width`/`height` pass-through on generations and the Whisper `language` parameter are implemented but not yet verified against the live Worker.
