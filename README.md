@@ -11,7 +11,7 @@
 
 </div>
 
-This project lets you deploy your own **free AI image generation API** using Cloudflare Workers AI. Generate images from text prompts with the default model `@cf/black-forest-labs/flux-1-schnell`. 🎨
+This project lets you deploy your own **free AI image generation API** using Cloudflare Workers AI. Generate images from text prompts with the default model `@cf/black-forest-labs/flux-1-schnell`. 🎨 It also exposes OpenAI-compatible **chat completions (text + vision, with streaming)**, **embeddings**, legacy **completions**, and **audio** (transcription + speech) endpoints, all backed by Workers AI models listed in `/v1/models`.
 
 > ⚠️ The previous default `@cf/stabilityai/stable-diffusion-xl-base-1.0` was deprecated by Cloudflare (2026-11-20) and now returns error 5028 — use the FLUX model above, or another currently available text-to-image model from the Workers AI catalog.
 
@@ -20,7 +20,7 @@ This project lets you deploy your own **free AI image generation API** using Clo
 - ⚡ Fast image generation from text prompts
 - 🛠️ Easy to deploy - no coding experience required
 - 🔒 Secure with API key authentication
-- 🔌 **OpenAI-compatible** `/v1/models` and `/v1/images/generations` endpoints, plus the original raw endpoint
+- 🔌 **OpenAI-compatible** `/v1/models`, `/v1/images/generations`, `/v1/chat/completions` (text + vision, SSE streaming), `/v1/completions`, `/v1/embeddings`, `/v1/audio/transcriptions` and `/v1/audio/speech` endpoints, plus the original raw endpoint
 
 ---
 
@@ -28,7 +28,7 @@ This project lets you deploy your own **free AI image generation API** using Clo
 - 📤 You deploy a Cloudflare Worker using the provided `worker.js` file
 - 🌐 The Worker exposes an OpenAI-compatible API (`/v1/...`) and a legacy raw endpoint (`POST /`)
 - 🔐 You authenticate using your own API key (`Authorization: Bearer <API_KEY>` or `x-api-key: <API_KEY>`)
-- 🤖 The Worker calls Cloudflare Workers AI model `@cf/black-forest-labs/flux-1-schnell` (FLUX returns `{image: "<base64 JPEG>"}`; the worker decodes that for you)
+- 🤖 The Worker calls Cloudflare Workers AI models from the `MODELS` registry at the top of `worker.js` — FLUX returns `{image: "<base64 JPEG>"}`; the worker decodes that for you
 
 ---
 
@@ -83,11 +83,16 @@ Base URL (for OpenAI-compatible clients): `https://<your-worker-name>.<your-subd
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/v1/models` | List available models |
-| `GET` | `/v1/models/{id}` | Get one model (`@cf/black-forest-labs/flux-1-schnell` or alias `flux-1-schnell`) |
+| `GET` | `/v1/models/{id}` | Get one model by id or alias (e.g. `@cf/black-forest-labs/flux-1-schnell`, `flux-1-schnell`, `llama-3.3-70b`, `llama-3.2-vision`, `llava-1.5`, `bge-base-en-v1.5`) |
 | `POST` | `/v1/images/generations` | Generate images. Body: `{prompt, model?, n?, response_format?}` → `{created, data:[{b64_json}]}` (or `{url}` data-URI when `response_format:"url"`) |
+| `POST` | `/v1/chat/completions` | Chat (text + vision). Body: `{model?, messages, temperature?, max_tokens?, stream?}` → OpenAI `chat.completion` (or SSE `chat.completion.chunk`s ending in `data: [DONE]` when `stream:true`). Vision: use `image_url` message parts with model `llama-3.2-vision` (or `llava-1.5`) |
+| `POST` | `/v1/completions` | Legacy text completion. Body: `{prompt, model?}` → `{choices:[{text}]}` |
+| `POST` | `/v1/embeddings` | Body: `{input: string\|string[], model?}` → `{data:[{embedding, index}]}` |
+| `POST` | `/v1/audio/transcriptions` | Multipart `file` upload → `{text}` (Whisper) |
+| `POST` | `/v1/audio/speech` | Body: `{input, voice?, language?}` → audio bytes (`audio/mpeg` or `audio/wav`, TTS) |
 | `POST` | `/` | Legacy: `{prompt}` → raw `image/jpeg` bytes |
 
-All routes require `Authorization: Bearer <API_KEY>` (or `x-api-key`). Trailing slashes and root aliases `/models` / `/images/generations` are tolerated, and CORS is enabled (`Access-Control-Allow-Origin: *`) — keep the key server-side in real apps.
+All routes require `Authorization: Bearer <API_KEY>` (or `x-api-key`). Trailing slashes and root aliases (`/models`, `/images/generations`, `/chat/completions`, `/embeddings`, …) are tolerated, and CORS is enabled (`Access-Control-Allow-Origin: *`) — keep the key server-side in real apps.
 
 ---
 
@@ -104,6 +109,40 @@ curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/images/g
   -H "Authorization: Bearer your-secret-api-key" \
   -H "Content-Type: application/json" \
   -d '{"model":"@cf/black-forest-labs/flux-1-schnell","prompt":"A cute robot cooking breakfast","n":1,"response_format":"b64_json"}'
+# Chat completion (text)
+curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/chat/completions \
+  -H "Authorization: Bearer your-s...-key" \
+  -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"user","content":"Say hello in one word"}]}'
+
+# Chat completion with streaming (SSE)
+curl -N -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/chat/completions \
+  -H "Authorization: Bearer your-s...-key" \
+  -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"user","content":"Count to three"}],"stream":true}'
+
+# Vision chat completion (image_url data URI)
+curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/chat/completions \
+  -H "Authorization: Bearer your-s...-key" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"llama-3.2-vision","messages":[{"role":"user","content":[{"type":"text","text":"What color is this image?"},{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII="}}]}]}'
+
+# Embeddings
+curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/embeddings \
+  -H "Authorization: Bearer your-s...-key" \
+  -H "Content-Type: application/json" \
+  -d '{"input":"hello"}'
+
+# Speech (text-to-speech)
+curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/audio/speech \
+  -H "Authorization: Bearer your-s...-key" \
+  -H "Content-Type: application/json" \
+  -d '{"input":"Hello world"}' --output speech.mp3
+
+# Transcription (speech-to-text)
+curl -X POST https://<your-worker-name>.<your-subdomain>.workers.dev/v1/audio/transcriptions \
+  -H "Authorization: Bearer your-s...-key" \
+  -F file=@audio.wav
 ```
 
 ### Legacy raw endpoint
@@ -134,8 +173,8 @@ document.body.appendChild(img);
 ---
 
 ## 📝 Notes
-- 🆓 **Free Tier:** Workers AI free-tier quota is neuron-based and depends on the model — see [Cloudflare pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/).
-- 🎨 **Models:** Change the `MODEL` constant at the top of `worker.js` to use another text-to-image model from the Workers AI catalog. Both base64-returning models (FLUX) and stream-returning models are handled.
+- 🆓 **Free Tier:** Workers AI free-tier quota is neuron-based and depends on the model — see [Cloudflare pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/). Chat/vision models consume neurons faster than FLUX, so the free quota may exhaust sooner.
+- 🎨 **Models:** Model ids and short aliases live in the `MODELS` registry at the top of `worker.js`; aliases (e.g. `flux-1-schnell`, `llama-3.3-70b`) resolve in `/v1/models/{id}` and in request `model` fields. Both base64-returning models (FLUX) and stream-returning models are handled.
 - 🔒 **Security:** Keep your API key secret and call the API server-side; rotate it if needed. This repo contains no keys — the deployed worker's `API_KEY` lives only as a Cloudflare secret (and locally in your own private `.env`, never committed).
 
 ---
