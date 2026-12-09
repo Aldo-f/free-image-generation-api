@@ -135,15 +135,20 @@ export default {
                 if (typeof prompt !== "string" || !prompt.trim()) {
                     return jsonError("Prompt is required", 400);
                 }
+                const meta = resolveModel(body.model, MODELS[IMAGE_MODEL]);
+                if (!meta || (meta.type !== "image" && meta.type !== "image-edit")) {
+                    return jsonError(`Model not found: ${body.model}`, 400);
+                }
                 const n = Math.min(4, Math.max(1, parseInt(body.n, 10) || 1));
+                const { width, height } = parseSize(body.size);
                 const data = [];
                 for (let i = 0; i < n; i++) {
-                    const img = await generateImage(env, prompt);
-                    if (body.response_format === "url") {
-                        data.push({ url: `data:image/jpeg;base64,${img.base64}` });
-                    } else {
-                        data.push({ b64_json: img.base64 });
-                    }
+                    const img = meta.type === "image-edit"
+                        ? await editImage(env, meta.id, prompt, [], { width, height, steps: body.steps, guidance: body.guidance, seed: body.seed })
+                        : await generateImage(env, prompt, { width, height, seed: body.seed });
+                    data.push(body.response_format === "url"
+                        ? { url: `data:image/jpeg;base64,${img.base64}` }
+                        : { b64_json: img.base64 });
                 }
                 return json({ created: Math.floor(Date.now() / 1000), data });
             }
@@ -343,8 +348,13 @@ async function imageResultToBytes(result) {
     return { bytes, base64: toBase64(bytes) };
 }
 
-async function generateImage(env, prompt) {
-    return imageResultToBytes(await env.AI.run(IMAGE_MODEL, { prompt }));
+async function generateImage(env, prompt, opts = {}) {
+    const input = { prompt };
+    if (opts.width) input.width = opts.width;
+    if (opts.height) input.height = opts.height;
+    const si = parseInt(opts.seed, 10);
+    if (Number.isFinite(si)) input.seed = si;
+    return imageResultToBytes(await env.AI.run(IMAGE_MODEL, input));
 }
 
 // FLUX.2 image-to-image / text-to-image: editing models take multipart input.
