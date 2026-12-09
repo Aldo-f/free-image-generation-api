@@ -223,7 +223,7 @@ These OpenAI features are **not** implemented (silently ignoring some extra fiel
 - 🔢 `n` is clamped to **4** on image endpoints; `size` is clamped to 256–1920 per side.
 - 🐢 **FLUX.2 is slow** (multipart image-edit path, tens of seconds is normal) and burns free-tier neurons faster than FLUX.1 Schnell.
 - 🗣️ Speech `voice` values are ignored — the TTS voice is fixed by the selected Aura model/language; pass `language` (or a different `model`) instead.
-- ⚠️ Pending live verification: FLUX.1 `width`/`height` pass-through on generations and the Whisper `language` parameter are implemented but not yet verified against the live Worker.
+- ⚠️ Pending live verification: the Whisper `language` parameter is implemented but not yet verified against the live Worker. (FLUX.1 Schnell rejects `width`/`height`, so `size` is ignored for flux-1 generations — prompt-only input; FLUX.2 honors `size`.)
 
 ---
 
