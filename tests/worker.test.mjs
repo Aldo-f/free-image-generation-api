@@ -353,3 +353,22 @@ test("POST /v1/images/edits rejects more than 4 images", async () => {
     });
     assert.equal(res.status, 400);
 });
+
+test("POST /v1/images/edits honours n (clamped to 4)", async () => {
+    const env = makeEnv(async () => ({ image: "Zm9v" }));
+    const res = await call(env, "/v1/images/edits", {
+        method: "POST",
+        body: { prompt: "x", image: "aGVsbG8=", n: 2 },
+    });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).data.length, 2);
+    assert.equal(env.calls.length, 2);
+});
+
+test("POST /v1/images/edits rejects mask", async () => {
+    const res = await call(makeEnv(), "/v1/images/edits", {
+        method: "POST",
+        body: { prompt: "x", image: "aGVsbG8=", mask: "aGVsbG8=" },
+    });
+    assert.equal(res.status, 400);
+});
