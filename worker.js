@@ -321,25 +321,28 @@ async function generateImage(env, prompt) {
     return imageResultToBytes(await env.AI.run(IMAGE_MODEL, { prompt }));
 }
 
-// FLUX.2 image-to-image: editing models take multipart input (REST schema
-// requires a 'multipart' property). Try the binding shapes in order.
+// FLUX.2 image-to-image: editing models take multipart input. Documented
+// Workers binding shape: { multipart: { body: <stream>, contentType } } where
+// the stream comes from a Request built on a FormData with 'input_image_0' fields.
 async function editImage(env, modelId, prompt, bytes) {
     const blob = new Blob([bytes], { type: "image/jpeg" });
-    const fd = new FormData();
-    fd.append("prompt", prompt);
-    fd.append("image", blob, "image.jpg");
-    const attempts = [
-        { multipart: { prompt, image: blob } },
-        { multipart: { prompt, image: bytes.buffer } },
-        { multipart: { prompt, image: Array.from(bytes) } },
-        fd,
-        { multipart: fd },
-        { prompt, image: Array.from(bytes) },
-    ];
+    const makeAttempt = () => {
+        const form = new FormData();
+        form.append("prompt", prompt);
+        form.append("input_image_0", blob, "image.jpg");
+        const formRequest = new Request("http://dummy", { method: "POST", body: form });
+        return {
+            multipart: {
+                body: formRequest.body,
+                contentType: formRequest.headers.get("content-type") || "multipart/form-data",
+            },
+        };
+    };
+    const attempts = [makeAttempt];
     let lastErr;
-    for (const input of attempts) {
+    for (const make of attempts) {
         try {
-            return await imageResultToBytes(await env.AI.run(modelId, input));
+            return await imageResultToBytes(await env.AI.run(modelId, make()));
         } catch (err) {
             lastErr = err;
         }

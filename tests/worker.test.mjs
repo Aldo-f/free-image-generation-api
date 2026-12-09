@@ -78,8 +78,8 @@ test("POST /v1/images/edits sends multipart to FLUX.2 klein by default", async (
     assert.equal(res.status, 200);
     assert.equal((await res.json()).data[0].b64_json, "Zm9v");
     assert.equal(env.calls[0].model, "@cf/black-forest-labs/flux-2-klein-4b");
-    assert.equal(env.calls[0].input.multipart.prompt, "cartoonify");
-    assert.ok(env.calls[0].input.multipart.image instanceof Blob);
+    assert.match(env.calls[0].input.multipart.contentType, /^multipart\/form-data/);
+    assert.ok(env.calls[0].input.multipart.body instanceof ReadableStream);
 });
 
 test("POST /v1/images/edits accepts multipart image upload", async () => {
