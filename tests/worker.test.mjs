@@ -400,7 +400,7 @@ test("POST /v1/images/generations routes FLUX.2 models through multipart", async
     assert.doesNotMatch(text, /input_image_0/);
 });
 
-test("POST /v1/images/generations defaults to flux-1-schnell and passes size", async () => {
+test("POST /v1/images/generations defaults to flux-1-schnell, prompt-only input (flux-1 rejects width/height)", async () => {
     const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]).buffer;
     const env = makeEnv(async () => jpeg);
     const res = await call(env, "/v1/images/generations", {
@@ -409,8 +409,7 @@ test("POST /v1/images/generations defaults to flux-1-schnell and passes size", a
     });
     assert.equal(res.status, 200);
     assert.equal(env.calls[0].model, "@cf/black-forest-labs/flux-1-schnell");
-    assert.equal(env.calls[0].input.width, 512);
-    assert.equal(env.calls[0].input.height, 768);
+    assert.deepEqual(env.calls[0].input, { prompt: "a cat" });
 });
 
 test("POST /v1/images/generations rejects non-image models", async () => {

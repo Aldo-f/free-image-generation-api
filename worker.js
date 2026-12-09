@@ -360,8 +360,6 @@ async function imageResultToBytes(result) {
 
 async function generateImage(env, prompt, opts = {}) {
     const input = { prompt };
-    if (opts.width) input.width = opts.width;
-    if (opts.height) input.height = opts.height;
     const si = parseInt(opts.seed, 10);
     if (Number.isFinite(si)) input.seed = si;
     return imageResultToBytes(await env.AI.run(IMAGE_MODEL, input));
