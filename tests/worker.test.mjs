@@ -480,3 +480,18 @@ test("POST /v1/audio/transcriptions supports response_format text, rejects srt",
     assert.equal(await txt.text(), "hello world");
     assert.equal((await mk("srt")).status, 400);
 });
+
+
+test("public landing, health and agent prompt need no auth", async () => {
+  const env2 = { API_KEY: "s3cr3t-value", AI: { run: async () => ({}) } };
+  const h = await worker.fetch(new Request("https://elf.example/health"), env2);
+  assert.equal(h.status, 200); assert.equal((await h.json()).ok, true);
+  const pr = await worker.fetch(new Request("https://elf.example/prompt.md"), env2);
+  assert.equal(pr.status, 200); const txt = await pr.text();
+  assert.match(txt, /agent setup/); assert.match(txt, /elf\.example\/v1/); assert.doesNotMatch(txt, /s3cr3t-value/);
+  const home = await worker.fetch(new Request("https://elf.example/", { headers: { Accept: "text/html" } }), env2);
+  assert.match(home.headers.get("content-type"), /text\/html/);
+  assert.match(await home.text(), /Copy agent prompt/);
+  const api = await worker.fetch(new Request("https://elf.example/v1/models"), env2);
+  assert.equal(api.status, 401);
+});

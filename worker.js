@@ -1,6 +1,9 @@
 // Free image generation API (Cloudflare Workers AI)
 //
 // Routes:
+//   GET  /                          public landing page (HTML) / service info (JSON)
+//   GET  /health                    public health check
+//   GET  /prompt.md                 public AI-agent initializer prompt (copyable)
 //   POST /                          legacy: {prompt} -> JPEG bytes
 //   GET  /v1/models                 OpenAI-compatible model list
 //   GET  /v1/models/{id}            single model (id or alias)
@@ -65,7 +68,27 @@ function publicModels() {
     for (const m of Object.values(MODELS)) {
         if (seen.has(m.id)) continue;
         seen.add(m.id);
-        out.push({ id: m.id, object: "model", created: 0, owned_by: "cloudflare-workers-ai" });
+        const entry = { id: m.id, object: "model", created: 0, owned_by: "cloudflare-workers-ai" };
+        // Capability metadata lets OpenAI-compatible clients (e.g. GenAvatar)
+        // classify models without guessing from names.
+        if (m.type === "image" || m.type === "image-edit") {
+            entry.capabilities = { image_generation: true };
+            entry.architecture = { output_modalities: ["text", "image"] };
+            if (m.type === "image-edit") entry.capabilities.image_to_image = true;
+        } else if (m.type === "vision" || m.type === "chat") {
+            entry.capabilities = { vision: true };
+            entry.architecture = {
+                modality: "text+image->text",
+                input_modalities: ["text", "image"],
+                output_modalities: ["text"],
+            };
+        } else if (m.type === "embedding") {
+            entry.capabilities = { embedding: true };
+            entry.architecture = { modality: "text->vector", output_modalities: ["embedding"] };
+        } else {
+            entry.architecture = { modality: "bytes->bytes" };
+        }
+        out.push(entry);
     }
     return out;
 }
@@ -75,6 +98,53 @@ const CORS = {
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers": "Authorization, Content-Type, x-api-key",
 };
+
+function agentPrompt(origin) {
+    return `# Free Image Generation API — agent setup
+
+You are setting up an app to use a free, OpenAI-compatible image API on Cloudflare Workers AI.
+
+Base URL: ${origin}/v1
+Auth: header "Authorization: Bearer <API_KEY>" (ask the user for their key; never hardcode or print it, store it in an env var / secret named FREE_IMAGE_API_KEY)
+
+## Do this
+1. Verify: GET ${origin}/health (no auth) and GET ${origin}/v1/models (with auth).
+2. Generate: POST ${origin}/v1/images/generations
+   Body: {"model":"flux-1-schnell","prompt":"<description>","response_format":"b64_json"}
+   Response: {"created":...,"data":[{"b64_json":"<base64 jpeg>"}]}
+3. Edit with reference images (max 4): POST ${origin}/v1/images/edits
+   JSON {"prompt":"...","images":["data:image/jpeg;base64,..."]} or multipart with repeated "image" files. Model default flux-2-klein (image-to-image).
+4. Also available: /v1/chat/completions (text+vision, streaming), /v1/embeddings, /v1/audio/transcriptions, /v1/audio/speech.
+5. Handle 401 (bad key), 429/quota (free daily Workers AI neurons exhausted — retry tomorrow, do not switch to a paid provider without asking), and show the image to the user.
+6. Keep the key server-side in production; browser-only use is for personal/local tools.
+
+Docs: ${origin}/  ·  Models: ${origin}/v1/models
+`;
+}
+function landingHtml(origin) {
+    const prompt = agentPrompt(origin).replace(/&/g,"&amp;").replace(/</g,"&lt;");
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Free Image Generation API</title><style>body{font-family:system-ui;max-width:760px;margin:2rem auto;padding:0 1rem;line-height:1.5}input,textarea,button{font:inherit;padding:.6rem;width:100%;box-sizing:border-box;margin:.3rem 0}button{cursor:pointer}pre{background:#111;color:#eee;padding:1rem;overflow:auto;white-space:pre-wrap}img{max-width:100%}</style></head><body>
+<h1>🎨 Free Image Generation API</h1>
+<p>Free OpenAI-compatible images (FLUX) on Cloudflare Workers AI. Base URL: <code>${origin}/v1</code></p>
+<label>API key <input id="key" type="password" placeholder="Bearer key (stored only in this browser)"></label>
+<label>Prompt <textarea id="prompt" rows="3">A cute robot cooking breakfast, flat vector illustration</textarea></label>
+<button id="go">Generate image</button><p id="status"></p><img id="out" alt="">
+<h2>🤖 For AI agents</h2><p>Copy this initializer into your AI chat / coding agent, or fetch <a href="/prompt.md">/prompt.md</a>:</p>
+<button id="copy">Copy agent prompt</button><pre id="agent">${prompt}</pre>
+<h2>curl</h2><pre>curl -X POST ${origin}/v1/images/generations \\
+  -H "Authorization: Bearer $FREE_IMAGE_API_KEY" -H "Content-Type: application/json" \\
+  -d '{"model":"flux-1-schnell","prompt":"a cat astronaut"}'</pre>
+<p>Endpoints: <code>/v1/models</code> · <code>/v1/images/generations</code> · <code>/v1/images/edits</code> (max 4 references) · <code>/v1/chat/completions</code> · <code>/health</code></p>
+<script>
+const k=document.getElementById('key');k.value=localStorage.getItem('freeImageApiKey')||'';
+document.getElementById('copy').onclick=async()=>{await navigator.clipboard.writeText(document.getElementById('agent').innerText);document.getElementById('status').textContent='Agent prompt copied.'};
+document.getElementById('go').onclick=async()=>{const st=document.getElementById('status');st.textContent='Generating…';localStorage.setItem('freeImageApiKey',k.value);
+try{const r=await fetch('/v1/images/generations',{method:'POST',headers:{Authorization:'Bearer '+k.value,'Content-Type':'application/json'},body:JSON.stringify({model:'flux-1-schnell',prompt:document.getElementById('prompt').value})});
+const j=await r.json();if(!r.ok)throw new Error(j.error?.message||r.status);
+document.getElementById('out').src='data:image/jpeg;base64,'+j.data[0].b64_json;st.textContent='Done.'}catch(e){st.textContent='Error: '+e.message}};
+</script></body></html>`;
+}
 
 export default {
     async fetch(request, env) {
@@ -99,6 +169,20 @@ export default {
 
         if (request.method === "OPTIONS") {
             return new Response(null, { status: 204, headers: CORS });
+        }
+
+        // Public, no-auth discovery routes (landing, health, agent initializer)
+        if (request.method === "GET" && (url.pathname === "/health" || url.pathname === "/v1/health")) {
+            return json({ ok: true, service: "free-image-generation-api", model: IMAGE_MODEL, edit_model: IMAGE_EDIT_MODEL, prompt: "/prompt.md" });
+        }
+        if (request.method === "GET" && (url.pathname === "/prompt.md" || url.pathname === "/agent-setup" || url.pathname === "/llms.txt")) {
+            return new Response(agentPrompt(url.origin), { headers: { "Content-Type": "text/markdown; charset=utf-8", ...CORS } });
+        }
+        if (request.method === "GET" && url.pathname === "/" && !(request.headers.get("Accept") || "").includes("text/html")) {
+            return json({ service: "free-image-generation-api", model: IMAGE_MODEL, edit_model: IMAGE_EDIT_MODEL, health: "/health", agent_prompt: "/prompt.md", endpoints: { models: "/v1/models", images_generations: "/v1/images/generations", images_edits: "/v1/images/edits", images_variations: "/v1/images/variations", chat_completions: "/v1/chat/completions", completions: "/v1/completions", embeddings: "/v1/embeddings", audio_transcriptions: "/v1/audio/transcriptions", audio_speech: "/v1/audio/speech" } });
+        }
+        if (request.method === "GET" && url.pathname === "/" && (request.headers.get("Accept") || "").includes("text/html")) {
+            return new Response(landingHtml(url.origin), { headers: { "Content-Type": "text/html; charset=utf-8", ...CORS } });
         }
 
         if (!env.API_KEY) {
@@ -155,7 +239,7 @@ export default {
 
             if (request.method === "POST" && (url.pathname === "/v1/images/edits" || url.pathname === "/v1/images/variations")) {
                 let prompt, modelId, responseFormat, size, seed, steps, guidance, nRaw;
-                let images = []; // [{bytes, type}] — 1..4 reference images
+                let images = []; // [{bytes, type}] â€” 1..4 reference images
                 const ctype = request.headers.get("content-type") || "";
                 if (ctype.includes("multipart/form-data")) {
                     const form = await request.formData().catch(() => null);

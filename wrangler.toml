@@ -1,0 +1,12 @@
+﻿# Deploy config voor de "elf" worker (per Cloudflare-account, zie workers.dev-subdomain):
+#   - account "Aldo"  -> https://elf.aldo-fieuw.workers.dev
+#   - account "Usful" -> https://elf.usful.workers.dev
+# Secrets (API_KEY) NIET in deze file zetten; gebruik `wrangler secret put` of de dashboard.
+name = "elf"
+main = "worker.js"
+compatibility_date = "2026-12-08"
+workers_dev = true
+
+# Workers AI binding (env.AI) - verplicht voor /v1/images/*, /v1/chat/completions, etc.
+[ai]
+binding = "AI"
